@@ -31,6 +31,10 @@ select { background: #3a2318; border: 1px solid var(--panel-edge); border-radius
 input[type=range] { width: 100%; accent-color: var(--accent); }
 input[type=color] { width: 38px; height: 30px; border: none; background: none; padding: 0; cursor: pointer; }
 input[type=file] { font-size: 12px; max-width: 100%; }
+input[type=text] { width: 100%; background: #3a2318; border: 1px solid var(--panel-edge); border-radius: 8px; padding: 6px 8px; color: var(--ink); font: inherit; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+.upload-thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 8px; border: 1px solid var(--panel-edge); }
+#inspector, #side { scrollbar-width: thin; scrollbar-color: #a3743f transparent; }
 
 #topbar {
   position: fixed; top: 10px; left: 10px; right: 10px; display: flex; align-items: center; gap: 12px;
@@ -39,6 +43,7 @@ input[type=file] { font-size: 12px; max-width: 100%; }
 }
 .brand { font-family: 'Mountains of Christmas', cursive; font-size: 26px; color: #ffe1a1; white-space: nowrap; text-shadow: 0 2px 6px rgba(0,0,0,.5); }
 #phases { display: flex; gap: 6px; }
+.phase-tab, #actions button { white-space: nowrap; }
 .phase-tab.active { background: var(--green); border-color: #8fd6a4; }
 #actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
@@ -69,20 +74,23 @@ body[data-phase=decorate] #side { max-height: calc(100vh - 240px); }
 .insp-head { display: flex; justify-content: space-between; align-items: center; font-size: 17px; color: #ffe1a1; }
 .insp-head .x { padding: 0 9px; font-size: 18px; }
 
-#tray { left: 310px; right: 10px; bottom: 10px; height: 150px; padding: 8px 10px; display: none; flex-direction: column; z-index: 4; }
+#tray { left: 310px; right: 10px; bottom: 10px; height: 160px; padding: 8px 10px; display: none; flex-direction: column; z-index: 4; }
 body[data-phase=decorate] #tray { display: flex; }
 #tray-tabs { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 .tray-tab.active { background: var(--accent-2); border-color: #f07a6f; }
 .tray-tab.locked { opacity: .65; }
-#tray-grid { display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; flex: 1; align-items: stretch; }
+#tray-grid {
+  display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding: 3px 24px 4px 2px; flex: 1; align-items: stretch;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); scrollbar-width: thin; scrollbar-color: #a3743f transparent;
+}
 .thumb {
-  flex: 0 0 86px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  flex: 0 0 98px; display: flex; flex-direction: column; align-items: center; justify-content: center;
   background: rgba(255, 233, 196, 0.07); border: 1px solid var(--panel-edge); border-radius: 12px; cursor: grab;
   user-select: none; touch-action: none; transition: transform .12s, background .12s;
 }
 .thumb:hover { transform: translateY(-3px); background: rgba(255, 233, 196, 0.16); }
-.thumb canvas { width: 54px; height: 54px; pointer-events: none; }
-.thumb span { font-size: 11px; text-align: center; padding: 2px 4px; line-height: 1.15; color: var(--muted); }
+.thumb canvas { width: 70px; height: 70px; pointer-events: none; }
+.thumb span { font-size: 12px; text-align: center; padding: 2px 4px; line-height: 1.15; color: var(--muted); }
 .locked-msg { margin: auto; text-align: center; color: var(--muted); max-width: 640px; }
 .ghost { position: fixed; width: 72px; height: 72px; pointer-events: none; transform: translate(-50%, -50%); z-index: 50; filter: drop-shadow(0 6px 8px rgba(0,0,0,.5)); }
 
@@ -90,8 +98,17 @@ body[data-phase=decorate] #tray { display: flex; }
 .toast { background: rgba(43, 24, 16, .95); border: 1px solid var(--accent); padding: 8px 16px; border-radius: 20px; box-shadow: 0 6px 16px rgba(0,0,0,.4); transition: opacity .5s, transform .5s; }
 .toast.out { opacity: 0; transform: translateY(-8px); }
 
+@media (max-width: 1180px) {
+  #actions .lbl { display: none; }
+  .brand span { display: none; }
+}
 @media (max-width: 900px) {
   #side { width: 230px; }
   #tray { left: 10px; }
-  .brand span { display: none; }
+}
+@media (max-height: 780px) {
+  #side { padding: 10px 14px; }
+  .field { margin: 6px 0; }
+  .muted { margin-bottom: 6px; }
+  button.primary { margin-top: 6px; padding: 8px; }
 }

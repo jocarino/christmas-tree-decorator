@@ -174,6 +174,7 @@ function drawThumbs(t) {
 }
 
 function startTrayDrag(e, type) {
+  if (e.button !== 0) return;
   e.preventDefault();
   const sx = e.clientX, sy = e.clientY;
   let ghost = null;
@@ -190,7 +191,7 @@ function startTrayDrag(e, type) {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
     if (!ghost) { // plain click: hang it somewhere sensible
-      const p = randomTreePoint();
+      const p = randomTreePoint(type);
       report(placeItem(type, p.x, p.y), type);
       return;
     }
@@ -219,13 +220,13 @@ function renderInspector() {
   const fields = [];
   if (it.kind !== 'strand') {
     fields.push(
-      h('label', { class: 'field' }, h('span', {}, 'Size'), h('input', {
+      h('label', { class: 'field' }, h('span', {}, 'Size', h('span', { class: 'val', 'data-val': 'scale' })), h('input', {
         type: 'range', min: 0.3, max: 4, step: 0.01, value: it.scale, 'data-opt': 'scale',
-        oninput: (e) => { beginEdit(); it.scale = +e.target.value; }, onchange: endEdit,
+        oninput: (e) => { beginEdit(); it.scale = +e.target.value; syncTransform(); }, onchange: endEdit,
       })),
-      h('label', { class: 'field' }, h('span', {}, 'Rotation'), h('input', {
+      h('label', { class: 'field' }, h('span', {}, 'Rotation', h('span', { class: 'val', 'data-val': 'rot' })), h('input', {
         type: 'range', min: -180, max: 180, step: 1, value: Math.round(it.rot * 180 / Math.PI), 'data-opt': 'rot',
-        oninput: (e) => { beginEdit(); it.rot = +e.target.value * Math.PI / 180; }, onchange: endEdit,
+        oninput: (e) => { beginEdit(); it.rot = +e.target.value * Math.PI / 180; syncTransform(); }, onchange: endEdit,
       })));
   }
   for (const o of type.options || []) fields.push(optionField(it, o));
@@ -242,6 +243,20 @@ function renderInspector() {
       h('button', { onclick: bringToFront, title: 'Bring to front' }, '⬆ Front'),
       h('button', { class: 'danger', 'data-testid': 'delete', onclick: deleteSelected }, '🗑 Delete')),
   );
+  syncTransform();
+}
+
+/** Keep the Size/Rotation sliders in step with handle drags and wheel zoom. */
+function syncTransform() {
+  const it = selected(), box = $('#inspector');
+  if (!it || box.hidden) return;
+  const deg = Math.round(((it.rot * 180 / Math.PI + 540) % 360) - 180);
+  const sc = $('input[data-opt=scale]', box), ro = $('input[data-opt=rot]', box);
+  if (sc && document.activeElement !== sc) sc.value = it.scale;
+  if (ro && document.activeElement !== ro) ro.value = deg;
+  const vs = $('[data-val=scale]', box), vr = $('[data-val=rot]', box);
+  if (vs) vs.textContent = Math.round(it.scale * 100) + '%';
+  if (vr) vr.textContent = deg + '°';
 }
 
 function optionField(it, o) {
@@ -255,7 +270,7 @@ function optionField(it, o) {
     input = h('input', { type: 'checkbox', 'data-opt': o.key, checked: !!v, onchange: (e) => { checkpoint(); set(e.target.checked); } });
   } else if (o.type === 'image') {
     const file = h('input', {
-      type: 'file', accept: 'image/*', 'data-opt': o.key,
+      type: 'file', accept: 'image/*', 'data-opt': o.key, class: 'visually-hidden',
       onchange: async (e) => {
         const f = e.target.files[0];
         if (!f) return;
@@ -263,7 +278,11 @@ function optionField(it, o) {
         catch { toast('Could not read that image'); }
       },
     });
-    input = h('div', { class: 'row' }, file, v ? h('button', { onclick: () => { checkpoint(); set(null); renderInspector(); } }, 'Remove') : null);
+    input = h('div', { class: 'row upload' },
+      v ? h('img', { class: 'upload-thumb', src: v, alt: 'Current image' }) : null,
+      h('button', { type: 'button', onclick: () => file.click() }, v ? '🔁 Change' : '📷 Upload photo / logo'),
+      v ? h('button', { type: 'button', onclick: () => { checkpoint(); set(null); renderInspector(); } }, 'Remove') : null,
+      file);
   } else {
     input = h('input', {
       type: o.type === 'range' ? 'range' : o.type === 'color' ? 'color' : 'text',
@@ -271,6 +290,7 @@ function optionField(it, o) {
       oninput: (e) => { beginEdit(); set(o.type === 'range' ? +e.target.value : e.target.value); }, onchange: endEdit,
     });
   }
+  if (o.type === 'image') return h('div', { class: 'field' }, h('span', {}, o.label), input);
   return h('label', { class: 'field' }, h('span', {}, o.label), input);
 }
 
@@ -298,7 +318,7 @@ function downscale(file) {
 // ---------- spot discovery ----------
 let opening = false;
 export async function onSpotClick(spot) {
-  if (state.spots[spot.id]) { toast(`Already unpacked the ${spot.category} box from ${spot.label}.`); return; }
+  if (state.spots[spot.id]) { toast(`You already unpacked the ${spot.category} box.`); return; }
   if (opening) return;
   opening = true;
   state.spots[spot.id] = 'found';
@@ -318,30 +338,31 @@ export async function onSpotClick(spot) {
 }
 
 // ---------- top bar ----------
+const lbl = (t) => h('span', { class: 'lbl' }, ' ' + t);
 function refreshAll() { select(null); renderSide(); renderTray(); syncNight(); }
-const syncNight = () => { const b = $('[data-testid=night]'); if (b) b.textContent = state.dark ? '☀️ Lights on' : '🌙 Lights off'; };
+const syncNight = () => { const b = $('[data-testid=night]'); if (b) b.replaceChildren(state.dark ? '☀️' : '🌙', lbl(state.dark ? 'Lights on' : 'Lights off')); };
 
 export function initUI() {
   $('#phases').replaceChildren(...[['tree', '1 Tree'], ['find', '2 Find'], ['decorate', '3 Decorate']].map(([p, l]) =>
     h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, l)));
-  const night = h('button', { 'data-testid': 'night', title: 'Room lights', onclick: () => { state.dark = !state.dark; syncNight(); } }, '🌙 Lights off');
+  const night = h('button', { 'data-testid': 'night', title: 'Room lights on/off', 'aria-label': 'Room lights', onclick: () => { state.dark = !state.dark; syncNight(); } }, '🌙', lbl('Lights off'));
   $('#actions').replaceChildren(
     night,
-    h('button', { title: 'Undo (Ctrl+Z)', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, '↶ Undo'),
-    h('button', { title: 'Save to this browser', onclick: () => toast(save() ? 'Saved 💾' : 'Could not save (storage full?)') }, '💾 Save'),
-    h('button', { title: 'Load saved tree', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded 📂'); } else toast('No save found'); } }, '📂 Load'),
-    h('button', { title: 'Download a PNG', 'data-testid': 'screenshot', onclick: () => { const a = h('a', { href: screenshot(), download: 'my-christmas-tree.png' }); document.body.append(a); a.click(); a.remove(); } }, '📷 Photo'),
-    h('button', { title: 'Start over', onclick: () => { if (confirm('Start over with a bare tree?')) { reset(); refreshAll(); setPhase('tree'); } } }, '⟲ Reset'),
+    h('button', { title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, '↶', lbl('Undo')),
+    h('button', { title: 'Save to this browser', 'aria-label': 'Save', onclick: () => toast(save() ? 'Saved 💾' : 'Could not save (storage full?)') }, '💾', lbl('Save')),
+    h('button', { title: 'Load saved tree', 'aria-label': 'Load', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded 📂'); } else toast('No save found'); } }, '📂', lbl('Load')),
+    h('button', { title: 'Download a PNG', 'aria-label': 'Photo', 'data-testid': 'screenshot', onclick: () => { const a = h('a', { href: screenshot(), download: 'my-christmas-tree.png' }); document.body.append(a); a.click(); a.remove(); } }, '📷', lbl('Photo')),
+    h('button', { title: 'Start over', 'aria-label': 'Reset', onclick: () => { if (confirm('Take everything off the tree and start over? (Found boxes stay unlocked.)')) { reset(); refreshAll(); setPhase('tree'); } } }, '⟲', lbl('Reset')),
   );
-  ui.listeners.add((reason) => { if (reason !== 'transform') renderInspector(); });
+  ui.listeners.add((reason) => { if (reason === 'transform') syncTransform(); else renderInspector(); });
   window.addEventListener('keydown', (e) => {
-    if (e.target.matches('input, select, textarea')) return;
+    if (e.target.matches('input[type=text], textarea')) return; // let text fields keep their own keys
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (undo()) refreshAll(); }
     else if (e.key === 'Delete' || e.key === 'Backspace') deleteSelected();
     else if (e.key === 'Escape') select(null);
   });
   let t = 0;
-  setInterval(() => { t += 0.1; if (thumbs.length) drawThumbs(t); }, 100);
+  setInterval(() => { t += 0.1; if (thumbs.length && ui.phase === 'decorate' && !document.hidden) drawThumbs(t); }, 100);
   renderTray();
   setPhase('tree');
   if (hasSave()) toast('You have a saved tree — press 📂 Load to continue it.');

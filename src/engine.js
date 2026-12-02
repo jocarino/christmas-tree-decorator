@@ -1,4 +1,4 @@
-import { SCENE, state, checkpoint } from './state.js';
+import { SCENE, state, checkpoint, dropCheckpoint } from './state.js';
 import { catalog } from './catalog.js';
 import { drawTree, getTreeGeom } from './scene/tree.js';
 import { drawRoom, drawRoomGlow, drawSpots, ROOM_SPOTS } from './scene/room.js';
@@ -15,6 +15,8 @@ export const ui = {
 };
 export const emit = (reason) => ui.listeners.forEach((f) => f(reason));
 
+// Floor items (presents) stay on the floor band in front of the wall.
+const FLOOR_MIN = 800, FLOOR_MAX = 960;
 let canvas, ctx, view = { scale: 1, ox: 0, oy: 0, dpr: 1, init: false };
 let geom = null;
 let lastTreeKey = '';
@@ -38,16 +40,28 @@ export function itemPos(item) {
 
 function setItemPos(item, x, y) {
   const g = getGeom();
-  if (item.anchor === 'floor') { item.x = x; item.y = y; }
+  if (item.anchor === 'floor') { item.x = Math.max(-200, Math.min(1800, x)); item.y = Math.max(FLOOR_MIN, Math.min(FLOOR_MAX, y)); }
   else { item.u = (x - g.cx) / (g.width / 2); item.v = (y - g.topY) / g.height; }
 }
 
+// Strand geometry only changes with the tree or the strand's own shape options, so cache it per item.
+const pathCache = new WeakMap();
 export function strandPath(item) {
-  const g = getGeom(), pts = [];
+  const key = lastTreeKey + '|' + item.mode + '|' + item.opts.turns + '|' + item.opts.from + '|' + item.opts.to + '|' + (item.points?.length ?? 0) + '|' + (item.points?.[0]?.u ?? '');
+  const hit = pathCache.get(item);
+  if (hit && hit.key === key) return hit.path;
+  const path = computeStrandPath(item);
+  pathCache.set(item, { key, path });
+  return path;
+}
+
+function computeStrandPath(item) {
+  getGeom();
+  const g = geom, pts = [];
   if (item.mode === 'path' && item.points?.length > 1) {
     for (const p of item.points) pts.push({ x: g.cx + p.u * g.width / 2, y: g.topY + p.v * g.height, z: 1 });
   } else {
-    const turns = item.opts.turns ?? 5, from = item.opts.from ?? 0.08, to = item.opts.to ?? 0.97;
+    const turns = item.opts.turns ?? 5, from = item.opts.from ?? 0.08, to = item.opts.to ?? 0.9;
     const n = Math.max(60, Math.round(turns * 80));
     for (let i = 0; i <= n; i++) {
       const s = i / n, v = from + (to - from) * s, a = s * turns * Math.PI * 2;
@@ -60,8 +74,17 @@ export function strandPath(item) {
   return pts;
 }
 
+const resampleCache = new WeakMap();
 export function resample(path, spacing) {
+  let m = resampleCache.get(path);
+  if (!m) resampleCache.set(path, (m = new Map()));
+  let out = m.get(spacing);
+  if (!out) { out = doResample(path, spacing); if (m.size > 8) m.clear(); m.set(spacing, out); }
+  return out;
+}
+function doResample(path, spacing) {
   const out = [];
+  if (!(spacing > 0)) return out;
   if (path.length < 2) return out;
   const total = path[path.length - 1].s;
   let j = 1;
@@ -105,9 +128,13 @@ export function placeItem(type, x, y) {
   return item;
 }
 
-/** Random spot on the foliage, for click-to-place. */
-export function randomTreePoint() {
+/** Random sensible spot for click-to-place: on the foliage, or on the floor beside the tree. */
+export function randomTreePoint(type) {
   const g = getGeom();
+  if (type?.anchor === 'floor') {
+    const side = Math.random() < 0.5 ? -1 : 1;
+    return { x: g.cx + side * (g.width * 0.25 + Math.random() * 140), y: g.floorY + 15 + Math.random() * 60 };
+  }
   for (let i = 0; i < 200; i++) {
     const v = 0.15 + Math.random() * 0.8, hw = g.halfWidthAt(v) * 0.8;
     const x = g.cx + (Math.random() * 2 - 1) * hw, y = g.topY + v * g.height;
@@ -128,12 +155,14 @@ export function deleteSelected() {
 export function duplicateSelected() {
   const it = selected();
   if (!it) return;
+  if (typeOf(it)?.unique) { toast('There can only be one of those.'); return; }
   checkpoint();
   const copy = structuredClone(it);
   copy.id = state.nextId++;
   if (copy.kind === 'point' && !typeOf(copy)?.snap) {
     const p = itemPos(it);
-    setItemPos(copy, p.x + 30, p.y + 20);
+    const nx = p.x + 30, ny = p.y + 20;
+    setItemPos(copy, copy.anchor === 'tree' && !getGeom().contains(nx, ny) ? p.x - 30 : nx, ny);
   }
   state.items.push(copy);
   select(copy.id);
@@ -189,15 +218,18 @@ function resize() {
 }
 
 // Per-phase camera: fit the interesting part of the scene into the screen area not covered by panels.
-const FOCUS = { tree: [330, 40, 1270, 900], find: [0, 0, 1600, 1000], decorate: [380, 40, 1220, 900] };
+const FOCUS = { tree: [330, 60, 1270, 900], find: [0, 0, 1600, 1000], decorate: [400, 70, 1200, 885] };
 function targetView() {
   const w = canvas.clientWidth, h = canvas.clientHeight, side = w > 900 ? 310 : 250;
-  const free = ui.phase === 'find' ? [side, 64, w, h] : ui.phase === 'decorate' ? [side, 64, w - 10, h - 170] : [side, 64, w, h];
-  const [fx0, fy0, fx1, fy1] = FOCUS[ui.phase];
+  const free = ui.phase === 'find' ? [side, 64, w, h] : ui.phase === 'decorate' ? [side, 64, w - 10, h - 180] : [side, 64, w, h];
+  const [fx0, fyTop, fx1, fy1] = FOCUS[ui.phase];
+  const fy0 = ui.phase === 'find' ? fyTop : Math.min(fyTop, getGeom().topY - 80); // keep the tip + topper in frame
   const fw = free[2] - free[0], fh = free[3] - free[1];
   const scale = ui.phase === 'find' ? Math.max(w / SCENE.w, h / SCENE.h) * 0.98 : Math.min(fw / (fx1 - fx0), fh / (fy1 - fy0));
   const cx = ui.phase === 'find' ? w / 2 + side / 2 - 40 : free[0] + fw / 2, cy = free[1] + fh / 2;
-  return { scale, ox: cx - ((fx0 + fx1) / 2) * scale, oy: cy - ((fy0 + fy1) / 2) * scale };
+  let ox = cx - ((fx0 + fx1) / 2) * scale;
+  if (ui.phase === 'find') ox = Math.max(w - 1530 * scale, Math.min(side - 170 * scale, ox)); // keep the hiding spots on screen
+  return { scale, ox, oy: cy - ((fy0 + fy1) / 2) * scale };
 }
 function updateView(dt) {
   const tv = targetView(), k = view.init ? Math.min(1, dt * 5) : 1;
@@ -257,6 +289,19 @@ export function render() {
     ctx.fillRect(-800, -600, 3200, 2200);
     env.pass = 'glow';
     ctx.save(); drawRoomGlow?.(ctx, env); ctx.restore();
+    const lit = items.filter((i) => i.cat === 'lights').length;
+    if (lit) { // warm pool of light the decorated tree throws onto the floor
+      const r = g.width * 0.9, a = Math.min(0.35, 0.12 + lit * 0.06) * ui.darkAmt;
+      const grd = ctx.createRadialGradient(g.cx, g.floorY, 0, g.cx, g.floorY, r);
+      grd.addColorStop(0, `rgba(255, 190, 110, ${a})`);
+      grd.addColorStop(1, 'rgba(255, 190, 110, 0)');
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.translate(g.cx, g.floorY); ctx.scale(1, 0.35); ctx.translate(-g.cx, -g.floorY);
+      ctx.fillStyle = grd;
+      ctx.fillRect(g.cx - r, g.floorY - r, r * 2, r * 2);
+      ctx.restore();
+    }
     for (const it of items) if (typeOf(it)?.glow) (it.kind === 'strand' ? drawStrand : drawPoint)(it, env);
   }
   env.pass = 'front';
@@ -324,8 +369,7 @@ function pointerDown(e) {
     const h = handles(it);
     for (const k of ['rotate', 'scale']) {
       if (Math.hypot(h[k].x - x, h[k].y - y) < 11) {
-        checkpoint();
-        drag = { mode: k, item: it };
+        drag = { mode: k, item: it, moved: false };
         canvas.setPointerCapture(e.pointerId);
         return;
       }
@@ -341,7 +385,7 @@ function pointerDown(e) {
     }
     return;
   }
-  const spot = hitSpot(x, y);
+  const spot = ui.phase === 'find' ? hitSpot(x, y) : null;
   if (spot) { onSpotClick(spot); return; }
   select(null);
 }
@@ -349,7 +393,7 @@ function pointerDown(e) {
 function pointerMove(e) {
   const { x, y } = toScene(e.clientX, e.clientY);
   if (!drag) {
-    const spot = hitSpot(x, y);
+    const spot = ui.phase === 'find' ? hitSpot(x, y) : null;
     ui.hoverSpot = spot?.id ?? null;
     const it = ui.phase === 'find' ? null : hitItem(x, y);
     canvas.style.cursor = ui.drawPathFor ? 'crosshair' : it ? 'grab' : spot ? 'pointer' : 'default';
@@ -364,6 +408,7 @@ function pointerMove(e) {
     setItemPos(it, x + drag.dx, y + drag.dy);
     canvas.style.cursor = 'grabbing';
   } else {
+    if (!drag.moved) { checkpoint(); drag.moved = true; }
     const p = itemPos(it);
     if (drag.mode === 'rotate') it.rot = Math.atan2(x - p.x, -(y - p.y));
     else it.scale = Math.max(0.3, Math.min(4, (Math.hypot(x - p.x, y - p.y) - 14) / it.size));
@@ -390,17 +435,21 @@ function pointerUp() {
     const p = itemPos(d.item);
     if (d.item.anchor === 'tree' && !getGeom().contains(p.x, p.y)) {
       setItemPos(d.item, d.start.x, d.start.y);
+      dropCheckpoint();
       toast('That has to hang on the tree!');
     }
     emit('items');
   } else emit('items');
 }
 
+let wheelBurst = 0;
 function wheel(e) {
   const it = selected();
   if (!it || it.kind === 'strand') return;
   e.preventDefault();
-  checkpoint();
+  if (!wheelBurst) checkpoint(); // one undo step per burst of wheel ticks
+  clearTimeout(wheelBurst);
+  wheelBurst = setTimeout(() => (wheelBurst = 0), 400);
   it.scale = Math.max(0.3, Math.min(4, it.scale * (e.deltaY < 0 ? 1.08 : 1 / 1.08)));
   emit('transform');
 }
@@ -417,7 +466,11 @@ export function initEngine(el, hooks) {
   canvas.addEventListener('pointerup', pointerUp);
   canvas.addEventListener('pointercancel', pointerUp);
   canvas.addEventListener('wheel', wheel, { passive: false });
-  const loop = () => { render(); requestAnimationFrame(loop); };
+  let lastErr = 0;
+  const loop = () => {
+    requestAnimationFrame(loop); // schedule first so one bad frame can't stop the game
+    try { render(); } catch (e) { if (performance.now() - lastErr > 5000) { lastErr = performance.now(); console.error(e); } }
+  };
   loop();
 }
 
