@@ -254,7 +254,7 @@ export function render() {
 
   if (ui.darkAmt > 0.01) {
     ctx.fillStyle = `rgba(6, 8, 28, ${0.74 * ui.darkAmt})`;
-    ctx.fillRect(-50, -50, SCENE.w + 100, SCENE.h + 100);
+    ctx.fillRect(-800, -600, 3200, 2200);
     env.pass = 'glow';
     ctx.save(); drawRoomGlow?.(ctx, env); ctx.restore();
     for (const it of items) if (typeOf(it)?.glow) (it.kind === 'strand' ? drawStrand : drawPoint)(it, env);
