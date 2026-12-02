@@ -1,0 +1,10 @@
+import { chromium } from '@playwright/test';
+const b = await chromium.launch({ executablePath: '/usr/bin/chromium' });
+const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+const errs = []; p.on('console', m => m.type() === 'error' && errs.push(m.text())); p.on('pageerror', e => errs.push(String(e)));
+await p.goto(process.argv[2] || 'http://localhost:4173');
+await p.waitForTimeout(800);
+await p.screenshot({ path: process.argv[3] || 'shot.png' });
+for (const js of (process.argv[4] ? [process.argv[4]] : [])) console.log(await p.evaluate(js));
+console.log('errors:', errs);
+await b.close();

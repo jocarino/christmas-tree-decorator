@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Deck the Tree</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>" />
+</head>
+<body data-phase="tree">
+  <canvas id="scene"></canvas>
+  <header id="topbar">
+    <div class="brand">🎄 <span>Deck the Tree</span></div>
+    <nav id="phases"></nav>
+    <div id="actions"></div>
+  </header>
+  <aside id="side" class="panel"></aside>
+  <aside id="inspector" class="panel" hidden></aside>
+  <footer id="tray" class="panel">
+    <div id="tray-tabs"></div>
+    <div id="tray-grid"></div>
+  </footer>
+  <div id="toasts"></div>
+  <div id="modal-root"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

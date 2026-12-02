@@ -1,0 +1,347 @@
+import { state, CATEGORIES, checkpoint, undo, reset, save, load, hasSave } from './state.js';
+import { catalog } from './catalog.js';
+import { TREE_TYPES, POTS } from './scene/tree.js';
+import { ROOM_SPOTS } from './scene/room.js';
+import { openBox } from './ui/boxes.js';
+import {
+  ui, emit, selected, select, placeItem, randomTreePoint, deleteSelected, duplicateSelected,
+  bringToFront, toScene, typeOf, screenshot,
+} from './engine.js';
+import { PATTERNS } from './deco/lights.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter((k) => k != null));
+  return el;
+};
+
+// ---------- toasts ----------
+export function toast(msg) {
+  const el = h('div', { class: 'toast' }, msg);
+  $('#toasts').append(el);
+  setTimeout(() => el.classList.add('out'), 2600);
+  setTimeout(() => el.remove(), 3200);
+}
+
+// Coalesce a burst of `input` events (slider drags) into one undo step.
+let pending = false;
+const beginEdit = () => { if (!pending) { checkpoint(); pending = true; } };
+const endEdit = () => { pending = false; };
+
+// ---------- phases ----------
+export function setPhase(p) {
+  ui.phase = p;
+  document.body.dataset.phase = p;
+  document.querySelectorAll('.phase-tab').forEach((b) => b.classList.toggle('active', b.dataset.phase === p));
+  if (p !== 'decorate') select(null);
+  renderSide();
+}
+
+function renderSide() {
+  const side = $('#side');
+  side.replaceChildren(...(ui.phase === 'tree' ? treePanel() : ui.phase === 'find' ? findPanel() : decoratePanel()));
+}
+
+function slider(label, key, min, max, step, obj, onchange) {
+  const val = h('span', { class: 'val' }, String(Math.round(obj[key] * 100)) + '%');
+  const input = h('input', {
+    type: 'range', min, max, step, value: obj[key], 'data-tree': key,
+    oninput: (e) => { beginEdit(); obj[key] = +e.target.value; val.textContent = Math.round(obj[key] * 100) + '%'; onchange?.(); },
+    onchange: endEdit,
+  });
+  return h('label', { class: 'field' }, h('span', {}, label, val), input);
+}
+
+function treePanel() {
+  const tr = state.tree;
+  const types = h('div', { class: 'tree-types' }, TREE_TYPES.map((tt) =>
+    h('button', {
+      class: 'chip' + (tr.type === tt.id ? ' active' : ''), 'data-tree-type': tt.id,
+      onclick: () => { checkpoint(); Object.assign(tr, { type: tt.id }, tt.defaults); renderSide(); },
+    }, tt.name)));
+  const swatches = ['#2f6b3a', '#1f4d2c', '#4f7f5a', '#7fa38a', '#f4f7f6', '#c9d3db', '#e8a1c4', '#3a6fd8', '#c73a3a', '#d4af37', '#222222', '#8e5bd6'];
+  const color = h('input', {
+    type: 'color', value: tr.color, 'data-tree': 'color',
+    oninput: (e) => { beginEdit(); tr.color = e.target.value; }, onchange: endEdit,
+  });
+  return [
+    h('h2', {}, '1 · Choose your tree'),
+    h('p', { class: 'muted' }, 'Pick a tree and shape it — changes show live.'),
+    types,
+    slider('Height', 'height', 0.35, 1, 0.01, tr),
+    slider('Width', 'width', 0.35, 1, 0.01, tr),
+    slider('Bushiness', 'density', 0, 1, 0.01, tr),
+    slider('Snow / flocking', 'snow', 0, 1, 0.01, tr),
+    h('label', { class: 'field' }, h('span', {}, 'Colour'),
+      h('div', { class: 'swatches' }, color, swatches.map((c) =>
+        h('button', { class: 'swatch', style: `background:${c}`, title: c, onclick: () => { checkpoint(); tr.color = c; color.value = c; } })))),
+    h('label', { class: 'field' }, h('span', {}, 'Pot / stand'),
+      h('select', {
+        'data-tree': 'pot',
+        onchange: (e) => { checkpoint(); tr.pot = e.target.value; const p = POTS.find((x) => x.id === tr.pot); if (p?.defaultColor) tr.potColor = p.defaultColor; renderSide(); },
+      }, POTS.map((p) => h('option', { value: p.id, selected: p.id === tr.pot }, p.name)))),
+    h('label', { class: 'field' }, h('span', {}, 'Pot colour'),
+      h('input', { type: 'color', value: tr.potColor, 'data-tree': 'potColor', oninput: (e) => { beginEdit(); tr.potColor = e.target.value; }, onchange: endEdit })),
+    h('button', { class: 'primary', 'data-testid': 'to-find', onclick: () => setPhase('find') }, 'Next: find the decorations →'),
+  ];
+}
+
+function findPanel() {
+  const next = ROOM_SPOTS.find((s) => !state.spots[s.id]);
+  const found = ROOM_SPOTS.filter((s) => state.spots[s.id]).length;
+  return [
+    h('h2', {}, '2 · Find the decorations'),
+    h('p', { class: 'muted' }, `The boxes are hidden around the room. Follow the glowing hints and click to search. (${found}/${ROOM_SPOTS.length} found)`),
+    next
+      ? h('div', { class: 'hint', 'data-testid': 'hint' }, h('b', {}, '💡 Hint: '), next.hint)
+      : h('div', { class: 'hint done' }, '🎉 You found every box! Time to decorate.'),
+    h('ul', { class: 'checklist' }, ROOM_SPOTS.map((s) => {
+      const cat = CATEGORIES.find((c) => c.id === s.category);
+      return h('li', { class: state.spots[s.id] ? 'done' : '' }, `${state.spots[s.id] ? '✅' : '📦'} ${cat?.label ?? s.category}`, h('small', {}, state.spots[s.id] ? ` — ${s.label}` : ' — ???'));
+    })),
+    h('button', { class: found ? 'primary' : '', 'data-testid': 'to-decorate', onclick: () => setPhase('decorate') }, 'Next: decorate →'),
+  ];
+}
+
+function decoratePanel() {
+  return [
+    h('h2', {}, '3 · Decorate!'),
+    h('p', { class: 'muted' }, 'Drag decorations from the tray onto the tree, or click one to hang it somewhere random.'),
+    h('ul', { class: 'tips' },
+      h('li', {}, 'Click a decoration to select it; drag to move.'),
+      h('li', {}, 'Blue handle rotates, yellow handle resizes (or use the mouse wheel).'),
+      h('li', {}, 'Lights & garlands spiral around the tree — select one to change its pattern or draw your own path.'),
+      h('li', {}, 'Del removes, Ctrl+Z undoes.'),
+      h('li', {}, 'Turn the room lights off 🌙 to see the lights shine!')),
+    h('label', { class: 'field' }, h('span', {}, 'All lights pattern'),
+      h('select', {
+        'data-testid': 'all-pattern',
+        onchange: (e) => {
+          if (!e.target.value) return;
+          checkpoint();
+          state.items.filter((i) => i.cat === 'lights').forEach((i) => (i.opts.pattern = e.target.value));
+          emit('items');
+          toast('All lights set to ' + e.target.selectedOptions[0].textContent);
+        },
+      }, h('option', { value: '' }, '— choose —'), PATTERNS.map((p) => h('option', { value: p.id }, p.name)))),
+  ];
+}
+
+// ---------- tray ----------
+let trayCat = 'baubles';
+const thumbs = [];
+
+function renderTray() {
+  const tabs = $('#tray-tabs');
+  tabs.replaceChildren(...CATEGORIES.map((c) =>
+    h('button', {
+      class: 'tray-tab' + (c.id === trayCat ? ' active' : '') + (state.unlocked[c.id] ? '' : ' locked'),
+      'data-cat': c.id, onclick: () => { trayCat = c.id; renderTray(); },
+    }, (state.unlocked[c.id] ? c.icon : '🔒') + ' ' + c.label)));
+  const grid = $('#tray-grid');
+  thumbs.length = 0;
+  if (!state.unlocked[trayCat]) {
+    const spot = ROOM_SPOTS.find((s) => s.category === trayCat);
+    grid.replaceChildren(h('div', { class: 'locked-msg' },
+      `🔒 This box hasn't been found yet. `, h('b', {}, spot ? spot.hint : ''), ' ',
+      h('button', { onclick: () => setPhase('find') }, 'Go searching')));
+    return;
+  }
+  grid.replaceChildren(...catalog.inCategory(trayCat).map((type) => {
+    const cv = h('canvas', { width: 128, height: 128 });
+    thumbs.push({ cv, type });
+    const el = h('div', { class: 'thumb', title: type.name, 'data-testid': 'tray-item', 'data-cat': type.category, 'data-type': type.id }, cv, h('span', {}, type.name));
+    el.addEventListener('pointerdown', (e) => startTrayDrag(e, type));
+    return el;
+  }));
+  drawThumbs(0);
+}
+
+function drawThumbs(t) {
+  for (const { cv, type } of thumbs) {
+    const c = cv.getContext('2d');
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, 128, 128);
+    c.translate(64, 64);
+    try { type.icon ? type.icon(c, 104, t) : null; } catch (e) { console.error(e); }
+  }
+}
+
+function startTrayDrag(e, type) {
+  e.preventDefault();
+  const sx = e.clientX, sy = e.clientY;
+  let ghost = null;
+  const move = (ev) => {
+    if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
+      ghost = h('canvas', { class: 'ghost', width: 96, height: 96 });
+      const c = ghost.getContext('2d'); c.translate(48, 48);
+      try { type.icon?.(c, 80, 0); } catch {}
+      document.body.append(ghost);
+    }
+    if (ghost) { ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px'; }
+  };
+  const up = (ev) => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    if (!ghost) { // plain click: hang it somewhere sensible
+      const p = randomTreePoint();
+      report(placeItem(type, p.x, p.y), type);
+      return;
+    }
+    ghost.remove();
+    const target = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (target?.id !== 'scene') return;
+    const p = toScene(ev.clientX, ev.clientY);
+    report(placeItem(type, p.x, p.y), type);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
+
+function report(res, type) {
+  if (typeof res === 'string') toast(res);
+  else if (type.kind === 'strand') toast(`${type.name} wrapped around the tree ✨`);
+}
+
+// ---------- inspector ----------
+function renderInspector() {
+  const box = $('#inspector');
+  const it = selected();
+  if (!it || ui.phase === 'find') { box.hidden = true; box.replaceChildren(); return; }
+  const type = typeOf(it);
+  box.hidden = false;
+  const fields = [];
+  if (it.kind !== 'strand') {
+    fields.push(
+      h('label', { class: 'field' }, h('span', {}, 'Size'), h('input', {
+        type: 'range', min: 0.3, max: 4, step: 0.01, value: it.scale, 'data-opt': 'scale',
+        oninput: (e) => { beginEdit(); it.scale = +e.target.value; }, onchange: endEdit,
+      })),
+      h('label', { class: 'field' }, h('span', {}, 'Rotation'), h('input', {
+        type: 'range', min: -180, max: 180, step: 1, value: Math.round(it.rot * 180 / Math.PI), 'data-opt': 'rot',
+        oninput: (e) => { beginEdit(); it.rot = +e.target.value * Math.PI / 180; }, onchange: endEdit,
+      })));
+  }
+  for (const o of type.options || []) fields.push(optionField(it, o));
+  if (it.kind === 'strand') {
+    fields.push(h('div', { class: 'row' },
+      h('button', { 'data-testid': 'draw-path', onclick: () => { ui.drawPathFor = it.id; toast('Now drag across the tree to draw the strand path'); } }, '✏️ Draw path'),
+      h('button', { onclick: () => { checkpoint(); it.mode = 'spiral'; it.points = []; } }, '🌀 Spiral')));
+  }
+  box.replaceChildren(
+    h('div', { class: 'insp-head' }, h('b', {}, type.name), h('button', { class: 'x', title: 'Deselect', onclick: () => select(null) }, '×')),
+    ...fields,
+    h('div', { class: 'row' },
+      h('button', { onclick: duplicateSelected, title: 'Duplicate' }, '⧉ Copy'),
+      h('button', { onclick: bringToFront, title: 'Bring to front' }, '⬆ Front'),
+      h('button', { class: 'danger', 'data-testid': 'delete', onclick: deleteSelected }, '🗑 Delete')),
+  );
+}
+
+function optionField(it, o) {
+  const v = it.opts[o.key];
+  const set = (val) => { it.opts[o.key] = val; };
+  let input;
+  if (o.type === 'select') {
+    input = h('select', { 'data-opt': o.key, onchange: (e) => { checkpoint(); set(e.target.value); } },
+      o.choices.map((c) => h('option', { value: c.value, selected: c.value === v }, c.label)));
+  } else if (o.type === 'checkbox') {
+    input = h('input', { type: 'checkbox', 'data-opt': o.key, checked: !!v, onchange: (e) => { checkpoint(); set(e.target.checked); } });
+  } else if (o.type === 'image') {
+    const file = h('input', {
+      type: 'file', accept: 'image/*', 'data-opt': o.key,
+      onchange: async (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        try { const url = await downscale(f); checkpoint(); set(url); renderInspector(); toast('Image added 🖼️'); }
+        catch { toast('Could not read that image'); }
+      },
+    });
+    input = h('div', { class: 'row' }, file, v ? h('button', { onclick: () => { checkpoint(); set(null); renderInspector(); } }, 'Remove') : null);
+  } else {
+    input = h('input', {
+      type: o.type === 'range' ? 'range' : o.type === 'color' ? 'color' : 'text',
+      min: o.min, max: o.max, step: o.step, value: v ?? '', 'data-opt': o.key,
+      oninput: (e) => { beginEdit(); set(o.type === 'range' ? +e.target.value : e.target.value); }, onchange: endEdit,
+    });
+  }
+  return h('label', { class: 'field' }, h('span', {}, o.label), input);
+}
+
+/** Read an uploaded image and shrink it to <= 512px so saves stay small. */
+function downscale(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = reject;
+    r.onload = () => {
+      const img = new Image();
+      img.onerror = reject;
+      img.onload = () => {
+        const k = Math.min(1, 512 / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL(/png|gif|svg|webp/.test(file.type) ? 'image/png' : 'image/jpeg', 0.9));
+      };
+      img.src = r.result;
+    };
+    r.readAsDataURL(file);
+  });
+}
+
+// ---------- spot discovery ----------
+let opening = false;
+export async function onSpotClick(spot) {
+  if (state.spots[spot.id]) { toast(`Already unpacked the ${spot.category} box from ${spot.label}.`); return; }
+  if (opening) return;
+  opening = true;
+  state.spots[spot.id] = 'found';
+  renderSide();
+  try {
+    await openBox({ category: spot.category, label: spot.label, types: catalog.inCategory(spot.category) });
+  } finally {
+    opening = false;
+  }
+  state.unlocked[spot.category] = true;
+  trayCat = spot.category;
+  renderTray();
+  renderSide();
+  const cat = CATEGORIES.find((c) => c.id === spot.category);
+  toast(`${cat?.icon ?? ''} ${cat?.label ?? spot.category} unlocked!`);
+  if (ROOM_SPOTS.every((s) => state.spots[s.id])) setTimeout(() => setPhase('decorate'), 600);
+}
+
+// ---------- top bar ----------
+function refreshAll() { select(null); renderSide(); renderTray(); }
+
+export function initUI() {
+  $('#phases').replaceChildren(...[['tree', '1 Tree'], ['find', '2 Find'], ['decorate', '3 Decorate']].map(([p, l]) =>
+    h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, l)));
+  const night = h('button', { 'data-testid': 'night', title: 'Room lights', onclick: () => { state.dark = !state.dark; night.textContent = state.dark ? '☀️ Lights on' : '🌙 Lights off'; } }, '🌙 Lights off');
+  $('#actions').replaceChildren(
+    night,
+    h('button', { title: 'Undo (Ctrl+Z)', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, '↶ Undo'),
+    h('button', { title: 'Save to this browser', onclick: () => toast(save() ? 'Saved 💾' : 'Could not save (storage full?)') }, '💾 Save'),
+    h('button', { title: 'Load saved tree', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded 📂'); } else toast('No save found'); } }, '📂 Load'),
+    h('button', { title: 'Download a PNG', 'data-testid': 'screenshot', onclick: () => { const a = h('a', { href: screenshot(), download: 'my-christmas-tree.png' }); document.body.append(a); a.click(); a.remove(); } }, '📷 Photo'),
+    h('button', { title: 'Start over', onclick: () => { if (confirm('Start over with a bare tree?')) { reset(); refreshAll(); setPhase('tree'); } } }, '⟲ Reset'),
+  );
+  ui.listeners.add((reason) => { if (reason !== 'transform') renderInspector(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.target.matches('input, select, textarea')) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (undo()) refreshAll(); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') deleteSelected();
+    else if (e.key === 'Escape') select(null);
+  });
+  let t = 0;
+  setInterval(() => { t += 0.1; if (thumbs.length) drawThumbs(t); }, 100);
+  renderTray();
+  setPhase('tree');
+  if (hasSave()) toast('You have a saved tree — press 📂 Load to continue it.');
+}
