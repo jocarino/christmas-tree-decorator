@@ -318,12 +318,13 @@ export async function onSpotClick(spot) {
 }
 
 // ---------- top bar ----------
-function refreshAll() { select(null); renderSide(); renderTray(); }
+function refreshAll() { select(null); renderSide(); renderTray(); syncNight(); }
+const syncNight = () => { const b = $('[data-testid=night]'); if (b) b.textContent = state.dark ? '☀️ Lights on' : '🌙 Lights off'; };
 
 export function initUI() {
   $('#phases').replaceChildren(...[['tree', '1 Tree'], ['find', '2 Find'], ['decorate', '3 Decorate']].map(([p, l]) =>
     h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, l)));
-  const night = h('button', { 'data-testid': 'night', title: 'Room lights', onclick: () => { state.dark = !state.dark; night.textContent = state.dark ? '☀️ Lights on' : '🌙 Lights off'; } }, '🌙 Lights off');
+  const night = h('button', { 'data-testid': 'night', title: 'Room lights', onclick: () => { state.dark = !state.dark; syncNight(); } }, '🌙 Lights off');
   $('#actions').replaceChildren(
     night,
     h('button', { title: 'Undo (Ctrl+Z)', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, '↶ Undo'),
