@@ -42,7 +42,19 @@ function trackErrors(page) {
 
 async function unlockAllViaHunt(page) {
   await page.getByTestId('to-find').click();
+  // Jingles' intro note blocks the room until dismissed
+  await expect(page.getByTestId('elf-intro')).toBeVisible();
+  await page.getByTestId('elf-intro-go').click();
+  await expect(page.getByTestId('elf-intro')).toBeHidden();
   await settle(page);
+  // hint ladder: riddle only, then the vaguer nudge, then the glowing arrow
+  await expect(page.getByTestId('clue-card')).toBeVisible();
+  expect(await page.evaluate(() => !!__game.ui.pointAt)).toBe(false);
+  await page.getByTestId('need-hint').click();
+  await expect(page.getByTestId('nudge')).toHaveText(/ceiling/);
+  await page.getByTestId('need-hint').click();
+  await expect(page.getByTestId('need-hint')).toHaveCount(0);
+  expect(await page.evaluate(() => __game.ui.pointAt)).toBe(true);
   for (let i = 0; i < 5; i++) {
     // follow the hint: the hinted spot is the first not-yet-found one
     const hint = await page.getByTestId('hint').textContent();
@@ -62,7 +74,9 @@ async function unlockAllViaHunt(page) {
     await unpack.click();
     await expect(box).toBeHidden();
     expect(await page.evaluate((c) => __game.state.unlocked[c], target.category)).toBe(true);
+    if (i < 4) await expect(page.getByTestId('elf-quip')).toHaveText(/./); // the elf grumbles above the next riddle
   }
+  await page.getByTestId('elf-finale-go').click();
 }
 
 test.beforeEach(async ({ page }) => {

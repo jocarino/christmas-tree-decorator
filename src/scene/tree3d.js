@@ -295,9 +295,15 @@ export function buildTree(tree, env) {
   const hS = clamp(tree.height ?? 0.75), wS = clamp(tree.width ?? 0.7), dens = clamp(tree.density ?? 0.7), snow = clamp(tree.snow ?? 0);
   const height = 1.2 + hS * 1.2, maxR = 0.45 + wS * 0.5;
   const potH = POT_H[potId], baseY = Math.max(0.4, potH + 0.16), topY = baseY + height;
-  const radiusAt = (v) => maxR * (0.035 + 0.965 * Math.pow(clamp(v), p.prof));
+  const radiusAt = (v) => maxR * (0.035 + 0.965 * Math.pow(clamp(v), p.prof)) * (1 + 0.14 * Math.sin(Math.PI * clamp(v)) * (1 - clamp(v)));
   const yOf = (v) => topY - v * height;
-  const rnd = rng(hashStr(T.id) ^ 0x51ed27);
+  // Each branch gets its own seeded streams (layout + snow) so changing snow / width / density only
+  // touches what it must, instead of shifting one shared sequence and reshuffling the whole tree.
+  const seed = hashStr(T.id) ^ 0x51ed27;
+  const reseed = (...k) => { const h = k.reduce((a, x) => Math.imul(a ^ (x + 1), 0x9e3779b1), seed); rnd = rng(h); rs = rng(h ^ 0x5bd1e995); };
+  let rnd, rs;
+  reseed(-1);
+  const wk = 0.8 / maxR; // counts come from a width-independent radius, so the width slider just stretches
   const base = new THREE.Color(tree.color);
   const group = new THREE.Group();
   group.name = 'tree';
@@ -313,16 +319,18 @@ export function buildTree(tree, env) {
     if (p.tipHue) tipCol.set(p.tipHue); else tipCol.copy(col).offsetHSL(0.035, 0.05, 0.1);
     col.lerp(tipCol, outer * p.tip * 4 > 1 ? 1 : outer * p.tip * 4).multiplyScalar(shade * (p.bright || 1));
     if (p.tint) { col.r *= p.tint[0]; col.g *= p.tint[1]; col.b *= p.tint[2]; }
-    const frost = (p.frost || 0) + snow * 0.35;
-    if (frost && rnd() < frost * (0.5 + outer * 0.5)) col.lerp(_frost.setRGB(0.85, 0.9, 0.95).multiplyScalar(Math.min(1, shade * 1.2)), 0.35 + 0.35 * rnd());
+    const frost = (p.frost || 0) + snow * 0.35, fu = rs(), fk = rs(); // always drawn: fixed stream use per sprig
+    if (fu < frost * (0.5 + outer * 0.5)) col.lerp(_frost.setRGB(0.85, 0.9, 0.95).multiplyScalar(Math.min(1, shade * 1.2)), 0.35 + 0.35 * fk);
     items.push(x, y, z, yaw, pitch, (rnd() - 0.5) * 0.6, L, col.r, col.g, col.b);
     keys.push(outer);
-    if (snow > 0 && outer > 0.3) for (let k = 0; k < 2; k++) {
-      if (rnd() > snow * (k ? 0.8 : 1.2)) continue;
-      // elongated clump lying along the sprig's spine (reads as snow on the branch, not polka dots)
-      const d = L * (0.3 + 0.45 * rnd()), q = d / L, sz = 0.6 + 0.6 * rnd();
+    for (let k = 0; k < 3; k++) {
+      const u = rs(), dd = rs(), sz = 0.55 + 0.5 * rs(), yj = rs();
+      // thresholds grow with snow, so clumps appear one by one and grow in place (no reshuffle)
+      if (outer <= 0.3 || u > snow * (1.4 - k * 0.35)) continue;
+      // thin clump lying along the sprig's spine (reads as snow on the branch, not polka dots)
+      const d = L * (0.2 + 0.6 * dd), q = d / L, g = 0.5 + 0.5 * Math.min(1, snow * 1.6);
       snowItems.push(x + Math.cos(yaw) * d * Math.cos(pitch), y - Math.sin(pitch) * d - p.droop * L * q * q + L * 0.03, z + Math.sin(yaw) * d * Math.cos(pitch),
-        yaw + (rnd() - 0.5) * 0.4, L * (0.15 + 0.11 * snow) * sz, L * (0.03 + 0.035 * snow) * sz, L * (0.055 + 0.045 * snow) * sz, pitch + 2 * p.droop * q);
+        yaw + (yj - 0.5) * 0.4, L * 0.17 * sz * g, L * 0.028 * sz * g, L * 0.06 * sz * g, pitch + 2 * p.droop * q);
     }
   };
 
@@ -332,37 +340,45 @@ export function buildTree(tree, env) {
       const v1 = Math.pow((i + 1) / p.tiers, p.tierPow), v0 = Math.pow(i / p.tiers, p.tierPow);
       for (const [vk, rk, nk] of [[0.15, 0.8, 1], [0.55, 0.55, 0.7], [0.4, 0.25, 0.35]]) {
         const v = v1 - (v1 - v0) * vk, rt0 = radiusAt(v) * rk, y0 = yOf(v);
-        const k = Math.max(2, Math.round((4 + rt0 * 34) * fill * nk));
-        const off = rnd() * TAU;
+        const k = Math.max(2, Math.round((4 + rt0 * wk * 34) * fill * nk));
+        reseed(i, vk * 100); const off = rnd() * TAU;
         for (let b = 0; b < k; b++) {
+          reseed(i, vk * 100, b);
           const th = off + (b / k) * TAU + (rnd() - 0.5) * 0.5;
           const rt = rt0 * (0.85 + 0.25 * rnd()), y = y0 + (rnd() - 0.5) * (v1 - v0) * height * 0.5;
           const pr = clamp(radiusAt(v) * 0.27, 0.055, 0.16) * (0.8 + 0.35 * rnd()) * (0.75 + 0.35 * dens);
           const col = tierColor(i).offsetHSL((rnd() - 0.5) * 0.04, 0, (rnd() - 0.4) * 0.12);
           items.push(Math.cos(th) * rt, y + pr * 0.2, Math.sin(th) * rt, th, 0, 0, pr, col.r, col.g, col.b);
           keys.push(rk);
-          if (snow > 0 && rnd() < snow * 1.2) snowItems.push(Math.cos(th) * rt, y + pr * 0.85, Math.sin(th) * rt, th, pr * 0.75, pr * 0.3, pr * 0.75, 0);
+          if (rs() < snow * 1.2) snowItems.push(Math.cos(th) * rt, y + pr * 0.85, Math.sin(th) * rt, th, pr * 0.75, pr * 0.3, pr * 0.75, 0);
         }
       }
     }
+    reseed(-2);
     const col = tierColor(0);
     items.push(0, topY - 0.06, 0, 0, 0, 0, 0.07, col.r, col.g, col.b);
     keys.push(1);
   } else {
     for (let i = 0; i < p.tiers; i++) {
-      const v0 = Math.pow(i / p.tiers, p.tierPow), v1 = Math.pow((i + 1) / p.tiers, p.tierPow);
+      const tp = p.tierPow * 1.3; // tiers bunch up towards the tip, like real growth (no bare gap under the crown)
+      const v0 = Math.pow(i / p.tiers, tp), v1 = Math.pow((i + 1) / p.tiers, tp);
       for (let j = 0; j < p.rings; j++) {
         const vt = v1 - (v1 - v0) * (j / p.rings) * 0.95;
-        const rt = radiusAt(vt) * (1 - p.scallop * (j / p.rings)), yt = yOf(vt);
-        const k = Math.max(3, Math.round((4 + rt * 30) * fill * p.spread));
+        reseed(i, j);
+        // lowest ring of each tier flares out, upper rings tuck in: a layered outline instead of a smooth cone
+        const flare = (j === 0 ? 1.05 : 1) * (0.95 + 0.1 * rnd());
+        const rt = radiusAt(vt) * (1 - p.scallop * (j / p.rings)) * flare, yt = yOf(vt);
+        const k = Math.max(5, Math.round((4 + rt * wk * 30) * fill * p.spread));
         const off = rnd() * TAU;
         for (let b = 0; b < k; b++) {
+          reseed(i, j, b);
           const th = off + ((b + (rnd() - 0.5) * 0.5) / k) * TAU;
           const pitch = p.pitch + (rnd() - 0.5) * 0.18;
-          const len = rt * (0.9 + rnd() * 0.14);
+          const len = rt * (0.8 + rnd() * 0.3);
           const ya = yt + len * Math.tan(pitch);
           const L0 = Math.min(p.sprig * (0.5 + 0.5 * Math.sqrt(rt / maxR)), len * 0.95 + 0.05);
-          const m = Math.max(1, Math.round((len / (L0 * 0.42)) * (0.4 + 0.7 * dens)));
+          const L0r = Math.min(p.sprig * (0.5 + 0.5 * Math.sqrt(rt / maxR)), len * wk * 0.95 + 0.05);
+          const m = Math.max(1, Math.round((len * wk / (L0r * 0.42)) * (0.4 + 0.7 * dens)));
           for (let s = 0; s < m; s++) {
             const tt = m === 1 ? 1 : 0.28 + 0.72 * (s / (m - 1));
             const side = s === m - 1 ? 0 : s % 2 ? 1 : -1;
@@ -376,10 +392,11 @@ export function buildTree(tree, env) {
         }
       }
     }
-    // leader at the tip
-    const L = Math.min(0.24, p.sprig * 0.7) * (1 - Math.max(0, p.droop) * 0.6);
+    // short leader with a full crown of side shoots, so the tip (and a topper on it) isn't a bare spike
+    reseed(-2);
+    const L = Math.min(0.16, p.sprig * 0.55) * (1 - Math.max(0, p.droop) * 0.5);
     pushSprig(0, topY - L * 0.98, 0, 0, -Math.PI / 2 + 0.02, L, 1, 0, 1);
-    for (let i = 0; i < 5; i++) { const a = (i / 5) * TAU + rnd(); pushSprig(0, topY - L * 1.05, 0, a, -1.05 + rnd() * 0.3, L * 0.75, 0.95, 0, 1); }
+    for (let i = 0; i < 8; i++) { const a = (i / 8) * TAU + rnd() * 0.5; pushSprig(0, topY - L * (0.9 + 0.5 * (i % 2)), 0, a, -0.8 + rnd() * 0.4, L * (0.8 + 0.3 * (i % 2)), 0.95, 0, 1); }
   }
 
   // --- instanced meshes ---
@@ -424,7 +441,7 @@ export function buildTree(tree, env) {
   core.renderOrder = -1; // opaque core first, so early-Z rejects the hidden inner cards
   const coreR = maxR * (puff ? 0.5 : p.needle === 'pine' ? 0.16 : 0.22 + 0.25 * dens);
   core.position.y = baseY + 0.04;
-  core.scale.set(coreR, height * 0.94, coreR);
+  core.scale.set(coreR, height * 0.72, coreR); // stops well below the tip: a smooth cone poking out of the top tiers reads as fake
   group.add(core);
 
   // trunk, down into the pot
@@ -442,6 +459,7 @@ export function buildTree(tree, env) {
   // tinsel glints
   let glints = null;
   if (p.glints) {
+    reseed(-3);
     const n = Math.round(120 + 160 * dens * hS), pos = new Float32Array(n * 3), ph = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const v = 0.04 + 0.96 * Math.sqrt(rnd()), a = rnd() * TAU, r = radiusAt(v) * (0.85 + 0.15 * rnd());
