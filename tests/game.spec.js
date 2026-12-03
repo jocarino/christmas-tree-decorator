@@ -113,8 +113,12 @@ test('catalogue: 20 baubles and 20 lights, every decoration builds a visible 3D 
         g.state.items = [];
         return g.placeItem(t, t.kind === 'strand' || t.snap ? {} : g.randomPoint(t)).id;
       }, [cat, id]);
-      await page.waitForTimeout(60); // a couple of frames for the engine to build it
-      const size = await page.evaluate((i) => __game.itemSize(i), itemId);
+      // the engine builds it on its next frame(s); first builds of texture-heavy types can take a while
+      const size = await page.evaluate((i) => new Promise((resolve) => {
+        const t0 = performance.now();
+        const poll = () => { const sz = __game.itemSize(i); if (Math.max(...sz) > 0 || performance.now() - t0 > 3000) resolve(sz); else requestAnimationFrame(poll); };
+        poll();
+      }), itemId);
       if (Math.max(...size) < 0.02) tiny.push(`${cat}/${id} ${size}`);
     }
   }
