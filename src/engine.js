@@ -313,13 +313,17 @@ function hitFloor(cx, cy) {
 }
 function hitItem(cx, cy) {
   setRay(cx, cy);
+  let strand = null;
   for (const h of raycaster.intersectObject(itemRoot, true)) {
     if (h.object.isSprite && h.object.material.opacity === 0) continue;
     let o = h.object;
     while (o && o.userData.itemId == null) o = o.parent;
-    if (o) return state.items.find((i) => i.id === o.userData.itemId) || null;
+    const it = o && state.items.find((i) => i.id === o.userData.itemId);
+    if (!it) continue;
+    if (it.kind !== 'strand') return it; // baubles etc. win over the fat strand hit-tubes wrapped around them
+    strand ??= it;
   }
-  return null;
+  return strand;
 }
 function hitSpot(cx, cy) {
   if (!room) return null;
@@ -569,3 +573,8 @@ export function spotScreenPoint(id) {
 }
 export const floorScreenPoint = (x, z) => toClient(new THREE.Vector3(x, 0, z));
 export const isCameraSettled = () => !camGoal;
+/** Test/debug helpers: built 3D object of an item — its screen centre and its world-space size. */
+const boxOf = (id) => { const c = cache.get(id); return c ? new THREE.Box3().setFromObject(c.wrapper) : null; };
+export const itemScreenPoint = (id) => { const b = boxOf(id); return b && toClient(b.getCenter(new THREE.Vector3())); };
+export const itemSize = (id) => { const b = boxOf(id); return b && !b.isEmpty() ? b.getSize(new THREE.Vector3()).toArray() : [0, 0, 0]; };
+export const itemAt = (clientX, clientY) => hitItem(clientX, clientY)?.id ?? null;

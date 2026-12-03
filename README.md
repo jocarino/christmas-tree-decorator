@@ -1,6 +1,8 @@
 # 🎄 Deck the Tree
 
-A cosy, mouse-driven Christmas tree decorating game that runs in the browser. You pick and shape a tree, hunt around the living room for the boxes of decorations, then decorate with baubles, animated lights, photo ornaments, toppers, garlands and presents. Turn the room lights off to watch it glow.
+A cosy, mouse-driven **3D** Christmas tree decorating game that runs in the browser (three.js). You pick and shape a tree, hunt around the living room for the boxes of decorations, then decorate with baubles, animated lights, photo ornaments, toppers, garlands and presents. Turn the room lights off to watch it glow.
+
+You can walk around the tree with the mouse, hang baubles anywhere on it, and watch the lights bloom when the room goes dark.
 
 No backend. `npm run build` produces one self-contained `dist/index.html` that works from any static host **or opened directly from disk** (`file://`).
 
@@ -18,9 +20,10 @@ npm run preview    # serve the built dist/
 1. **Tree:** choose from 10 tree types (Fir, Blue Spruce, Pine, Snowy Flocked, White, Silver Tinsel, Gold Tinsel, Pink Candy, Black Gothic, Rainbow). Use the sliders for height, width, bushiness and snow/flocking, pick any colour, and choose one of 7 pots/stands with any pot colour. Changes show live.
 2. **Find:** the decoration boxes are hidden in the attic hatch, the dresser, behind the sofa, under the stairs and by the fireplace. A glowing outline, a bobbing arrow and a hint in the side panel point to the next one. Click the spot, click the box to fling its lid off, then press **Unpack** to unlock that category.
 3. **Decorate:**
-   - Drag items from the tray onto the tree, or click an item to hang it somewhere random.
-   - Click a placed item to select it, then drag to move it. The blue handle rotates it; the yellow handle or the mouse wheel resizes it.
-   - The inspector on the right has every option for the selected item, plus Copy, Front and Delete.
+   - Drag empty space to orbit around the tree; scroll to zoom.
+   - Drag items from the tray onto the tree (they stick where your pointer hits the branches), or click an item to hang it on the side facing you.
+   - Click a placed item to select it, then drag to slide it around the tree. The mouse wheel over it resizes it; the Size / Rotation sliders do too.
+   - The inspector on the right has every option for the selected item, plus Copy and Delete.
    - Shortcuts: `Del` deletes, `Esc` deselects, `Ctrl+Z` undoes.
 
 | Category | What's in it |
@@ -43,10 +46,10 @@ npm test                          # builds, serves on :4173, runs tests/game.spe
 ```
 
 What they cover:
-- **Catalogue:** there are exactly 20 bauble types and 20 light types, and every one of the ~90 decorations draws something, both its tray icon and its real `draw()` in every render pass.
+- **Catalogue:** there are exactly 20 bauble types and 20 light types, and every one of the ~90 decorations has a tray icon and builds a non-empty 3D object in the scene.
 - **Placing:** each of the 20 baubles and 20 lights can be placed from the tray, and the tree really looks different in a screenshot afterwards.
 - **Full flow with the mouse:**
-  - customise the tree (type, sliders, colour, pot)
+  - customise the tree (type, sliders, colour, pot), orbit the camera
   - follow all 5 hints, open and unpack every box
   - drag one item from each category onto the tree, plus a present onto the floor
   - switch light patterns (on one string, then on all), draw a custom light path
@@ -60,23 +63,24 @@ What they cover:
 ## Code map
 
 ```
-src/main.js          bootstrap (+ window.__game debug/test hook)
-src/engine.js        canvas render loop, camera, render passes, hit testing, drag/rotate/scale, strand paths
-src/ui.js            DOM panels: tree controls, hunt checklist, tray, inspector, top bar
-src/state.js         game state, undo stack, save/load
-src/catalog.js       aggregates the decoration catalogues
-src/scene/tree.js    procedural tree types + pots (cached offscreen render)
-src/scene/room.js    the living room, hiding spots, hints, night glow
-src/ui/boxes.js      box discovery / lid-opening modal
-src/deco/*.js        baubles, lights (+ patterns), ornaments, toppers, extras
+src/main.js            bootstrap (+ window.__game debug/test hook)
+src/engine.js          three.js renderer, orbit camera + per-phase framing, bloom, raycast placement/selection, strand paths
+src/ui.js              DOM panels: tree controls, hunt checklist, tray, inspector, top bar
+src/state.js           game state, undo stack, save/load
+src/catalog.js         aggregates the decoration catalogues
+src/scene/tree3d.js    procedural instanced 3D tree types + pots
+src/scene/room3d.js    the 3D living room, lighting, hiding spots, hints, night mode (+ roomtex.js, util3d.js)
+src/ui/boxes.js        box discovery / lid-opening modal
+src/deco/*.js          baubles, lights (+ patterns), ornaments (+ ornaments3d.js), toppers, extras, three-utils.js
+tests/visual-check.mjs dev helper: renders key states to PNG and prints fps
 src/CONTRACTS.md     interfaces between the modules — read this before adding a decoration
 ```
 
-To add a decoration, add an object to the relevant `src/deco/*.js` array (see `CONTRACTS.md`). It then appears in the tray, and its options show up in the inspector automatically.
+To add a decoration, add an object to the relevant `src/deco/*.js` array with an `icon()` (2D tray thumbnail) and a `build3d()` (see `CONTRACTS.md`). It then appears in the tray, and its options show up in the inspector automatically.
 
 ## Known limitations
 
 - Desktop and mouse first. Touch works for basic dragging, but there's no pinch-zoom and the layout isn't designed for phones.
 - Uploaded images are shrunk to 512 px and stored inside the save. Several photos can hit the `localStorage` quota; if that happens, Save says so.
-- The scene is 2.5D: lights that go behind the tree are dimmed rather than truly hidden.
-- On low-end GPUs a very heavily lit tree (many strings at once in night mode) drops below 60 fps.
+- It needs WebGL. On integrated GPUs (tested: Intel UHD 630) a fully decorated tree runs at roughly 25–45 fps rather than 60; bloom and the instanced needles cost the most.
+- The build is a single ~1 MB HTML file (three.js inlined), so it still opens from `file://`.
