@@ -264,3 +264,61 @@ export const envPano = () => once('envpano', () => canvasTex(256, 128, (c, W, H)
   c.fillStyle = f; c.fillRect(0, 0, W, H);                                  // fire
   c.fillStyle = '#fff3d6'; c.fillRect(W * 0.2, H * 0.05, 30, 8);              // ceiling light
 }, { wrap: false }));
+
+// ---------- extra locations ----------
+/** Stacked round logs (cabin walls), 1 m tile, logs run along U. */
+export const logs = () => once('logs', () => canvasTex(256, 256, (c, W, H) => {
+  const r = rng(41), n = 4, lh = H / n;
+  for (let i = 0; i < n; i++) {
+    const y = i * lh, g = c.createLinearGradient(0, y, 0, y + lh);
+    g.addColorStop(0, '#3e2414'); g.addColorStop(0.18, '#8a5a34'); g.addColorStop(0.5, '#a4703f'); g.addColorStop(0.82, '#7a4c2a'); g.addColorStop(1, '#2e190c');
+    c.fillStyle = g; c.fillRect(0, y, W, lh);
+    for (let k = 0; k < 10; k++) { c.strokeStyle = `rgba(50,25,10,${0.1 + r() * 0.15})`; c.lineWidth = 1; const yy = y + 8 + r() * (lh - 16); c.beginPath(); c.moveTo(0, yy); c.lineTo(W, yy + (r() - 0.5) * 4); c.stroke(); }
+    c.fillStyle = 'rgba(240,230,210,0.5)'; c.fillRect(0, y + lh - 3, W, 3); // chinking
+  }
+  speckle(c, W, H, r, 1500, 0.06);
+}));
+
+/** Vertical boards (tinted by the material colour), 1 m tile. */
+export const planks = () => once('planks', () => canvasTex(256, 256, (c, W, H) => {
+  const r = rng(43), n = 6, bw = W / n;
+  for (let i = 0; i < n; i++) {
+    const t = 200 + r() * 40 | 0; c.fillStyle = `rgb(${t},${t - 8},${t - 20})`; c.fillRect(i * bw, 0, bw, H);
+    for (let k = 0; k < 12; k++) { c.strokeStyle = `rgba(60,35,15,${0.06 + r() * 0.12})`; c.lineWidth = 0.6 + r(); const x = i * bw + r() * bw; c.beginPath(); c.moveTo(x, 0); c.bezierCurveTo(x + (r() - 0.5) * 6, H / 3, x + (r() - 0.5) * 6, (2 * H) / 3, x, H); c.stroke(); }
+    c.fillStyle = 'rgba(30,15,5,0.55)'; c.fillRect(i * bw, 0, 2, H);
+    c.fillStyle = 'rgba(30,15,5,0.6)'; c.beginPath(); c.arc(i * bw + bw / 2, 20, 2, 0, TAU); c.arc(i * bw + bw / 2, H - 20, 2, 0, TAU); c.fill(); // nails
+  }
+}));
+
+/** Black-and-cream checkerboard lino, 0.6 m tile. */
+export const checker = () => once('checker', () => canvasTex(256, 256, (c, W, H) => {
+  const n = 4, s = W / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { c.fillStyle = (i + j) % 2 ? '#2d2a2e' : '#f1e8d6'; c.fillRect(i * s, j * s, s, s); }
+  speckle(c, W, H, rng(45), 2500, 0.06);
+}));
+
+/** Pale blue kitchen tiles with a little flower, 0.5 m tile. */
+export const tiles = () => once('tiles', () => canvasTex(256, 256, (c, W, H) => {
+  const n = 4, s = W / n;
+  c.fillStyle = '#f4efe4'; c.fillRect(0, 0, W, H);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    c.fillStyle = '#d7e5ec'; rr(c, i * s + 3, j * s + 3, s - 6, s - 6, 4); c.fill();
+    c.fillStyle = '#5f8fb0'; for (let k = 0; k < 4; k++) { c.beginPath(); c.ellipse(i * s + s / 2 + Math.cos(k * TAU / 4) * 7, j * s + s / 2 + Math.sin(k * TAU / 4) * 7, 5, 3, k * TAU / 4, 0, TAU); c.fill(); }
+    c.fillStyle = '#e8b54a'; c.beginPath(); c.arc(i * s + s / 2, j * s + s / 2, 3, 0, TAU); c.fill();
+  }
+}));
+
+/** Red-and-cream stripes (awnings, candy cane posts). */
+export const stripes = () => once('stripes', () => canvasTex(128, 128, (c, W, H) => {
+  for (let i = 0; i < 4; i++) { c.fillStyle = i % 2 ? '#f6ecd8' : '#b3202a'; c.fillRect(i * W / 4, 0, W / 4, H); }
+}));
+
+/** Stormy night sea with a snowy far shore, wrapped round the lighthouse lantern room. */
+export const sea = () => once('sea', () => canvasTex(1024, 256, (c, W, H) => {
+  const r = rng(47);
+  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#0b1533'); g.addColorStop(0.5, '#28406e'); g.addColorStop(0.56, '#1a2c4c'); g.addColorStop(1, '#0d1a30');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  for (let i = 0; i < 180; i++) { c.fillStyle = `rgba(255,255,255,${0.3 + r() * 0.6})`; c.fillRect(r() * W, r() * H * 0.45, 1.3, 1.3); }
+  c.fillStyle = '#c9d6ee'; for (let x = 0; x < W; x += 8) c.fillRect(x, H * 0.5 - 4 - Math.abs(Math.sin(x * 0.01)) * 10, 8, 14); // far snowy shore
+  for (let i = 0; i < 260; i++) { c.strokeStyle = `rgba(200,220,255,${0.15 + r() * 0.3})`; c.lineWidth = 1; const x = r() * W, y = H * 0.58 + r() * H * 0.42; c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + 10, y - 3, x + 20 + r() * 20, y); c.stroke(); }
+}, { wrap: true }));

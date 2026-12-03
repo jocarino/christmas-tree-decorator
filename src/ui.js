@@ -1,7 +1,9 @@
 import { state, CATEGORIES, checkpoint, dropCheckpoint, undo, reset, save, load } from './state.js';
 import { catalog } from './catalog.js';
 import { TREE_TYPES, POTS } from './scene/tree3d.js';
-import { ROOM_SPOTS } from './scene/room3d.js';
+import { LOCATIONS, spotsFor } from './scene/room3d.js';
+
+const spots = () => spotsFor(state.location);
 import { openBox } from './ui/boxes.js';
 import { ico, HOLLY } from './ui/icons.js';
 import { jingles } from './ui/jingles.js';
@@ -48,7 +50,7 @@ export function setPhase(p) {
   document.querySelectorAll('.phase-tab').forEach((b) => b.classList.toggle('active', b.dataset.phase === p));
   if (p !== 'decorate') select(null);
   renderSide();
-  if (p === 'find' && !introSeen && !ROOM_SPOTS.some((s) => state.spots[s.id])) { introSeen = true; introNote(); }
+  if (p === 'find' && !introSeen && !spots().some((s) => state.spots[s.id])) { introSeen = true; introNote(); }
 }
 
 function renderSide() {
@@ -83,6 +85,11 @@ function treePanel() {
       class: 'chip' + (tr.type === tt.id ? ' active' : ''), 'data-tree-type': tt.id,
       onclick: () => { checkpoint(); Object.assign(tr, { type: tt.id }, tt.defaults); renderSide(); },
     }, tt.name)));
+  const places = h('div', { class: 'tree-types' }, LOCATIONS.map((l) =>
+    h('button', {
+      class: 'chip' + (state.location === l.id ? ' active' : ''), 'data-location': l.id,
+      onclick: () => { state.location = l.id; lastQuip = null; renderSide(); },
+    }, l.name)));
   const swatches = ['#2f6b3a', '#1f4d2c', '#4f7f5a', '#7fa38a', '#f4f7f6', '#c9d3db', '#e8a1c4', '#3a6fd8', '#c73a3a', '#d4af37', '#222222', '#8e5bd6'];
   const marks = (c) => document.querySelectorAll('#side .swatch').forEach((b) => b.classList.toggle('on', b.dataset.c === c));
   const color = h('input', {
@@ -91,9 +98,10 @@ function treePanel() {
   });
   return [
     h('span', { class: 'eyebrow' }, 'Step 1'),
-    h('h2', {}, 'Choose your tree'),
-    h('p', { class: 'muted' }, 'Pick a tree and shape it. Changes show live; drag the room to look around.'),
-    types,
+    h('h2', {}, 'Choose your tree & place'),
+    h('p', { class: 'muted' }, 'Pick where it stands, then pick a tree and shape it. Changes show live; drag to look around.'),
+    h('div', { class: 'field' }, h('span', {}, 'Place'), places),
+    h('div', { class: 'field' }, h('span', {}, 'Tree'), types),
     h('div', { class: 'grid2' },
       slider('Height', 'height', 0.35, 1, 0.01, tr),
       slider('Width', 'width', 0.35, 1, 0.01, tr),
@@ -157,7 +165,7 @@ function finaleNote() {
 const TAUNTS = ['Nope! Cold! FREEZING!', 'Ha! Not there.', 'Warmer… no wait, colder. Hee hee!', 'You call that searching?'];
 let taunt = null, tauntTimer = 0;
 export function onMiss() {
-  if (ui.phase !== 'find' || ROOM_SPOTS.every((s) => state.spots[s.id])) return;
+  if (ui.phase !== 'find' || spots().every((s) => state.spots[s.id])) return;
   taunt = TAUNTS[Math.floor(Math.random() * TAUNTS.length)];
   clearTimeout(tauntTimer);
   tauntTimer = setTimeout(() => { taunt = null; if (ui.phase === 'find') renderSide(); }, 2500);
@@ -165,21 +173,21 @@ export function onMiss() {
 }
 
 function findPanel() {
-  const next = ROOM_SPOTS.find((s) => !state.spots[s.id]);
-  const found = ROOM_SPOTS.filter((s) => state.spots[s.id]).length;
+  const next = spots().find((s) => !state.spots[s.id]);
+  const found = spots().filter((s) => state.spots[s.id]).length;
   if (next?.id !== hintSpot) { hintSpot = next?.id; hintLevel = 0; ui.pointAt = false; }
   clearTimeout(hintTimer);
   if (next && hintLevel < 2) hintTimer = setTimeout(() => ui.phase === 'find' && setHint(hintLevel + 1), HINT_AFTER);
   const stub = h('div', { class: 'stub' },
-    h('ul', { class: 'pips', 'aria-hidden': 'true' }, ROOM_SPOTS.map((s) => h('li', { class: 'pip' + (state.spots[s.id] ? ' got' : '') }))),
-    h('span', {}, `${found} of ${ROOM_SPOTS.length} found`));
+    h('ul', { class: 'pips', 'aria-hidden': 'true' }, spots().map((s) => h('li', { class: 'pip' + (state.spots[s.id] ? ' got' : '') }))),
+    h('span', {}, `${found} of ${spots().length} found`));
   const mood = taunt ? 'laugh' : hintLevel ? 'grumpy' : lastQuip ? 'shocked' : 'smug';
   const quip = taunt ?? lastQuip;
   return [
     next
       ? h('div', { class: 'elf-note clue', 'data-testid': 'clue-card' }, raw(jingles(mood, 'peek')),
         quip ? h('p', { class: 'elf-quip', 'data-testid': 'elf-quip' }, `“${quip}”`) : null,
-        h('div', {}, h('span', { class: 'eyebrow', style: 'display:inline' }, `Clue ${found + 1} of ${ROOM_SPOTS.length}`), h('span', { class: 'stamp' }, catLabel(next.category))),
+        h('div', {}, h('span', { class: 'eyebrow', style: 'display:inline' }, `Clue ${found + 1} of ${spots().length}`), h('span', { class: 'stamp' }, catLabel(next.category))),
         h('p', { class: 'elf-riddle', 'data-testid': 'hint' }, next.hint),
         h('p', { class: 'elf-sign' }, 'Jingles'),
         hintLevel >= 1 ? h('p', { class: 'elf-nudge', 'data-testid': 'nudge' }, h('b', {}, 'Hint'), next.nudge) : null,
@@ -231,7 +239,7 @@ function renderTray() {
   thumbs.length = 0;
   grid.classList.toggle('locked', !state.unlocked[trayCat]);
   if (!state.unlocked[trayCat]) {
-    const spot = ROOM_SPOTS.find((s) => s.category === trayCat);
+    const spot = spots().find((s) => s.category === trayCat);
     grid.replaceChildren(h('div', { class: 'locked-msg' }, ico(trayCat),
       h('span', {}, h('b', {}, 'This box hasn\'t been found yet'), h('span', {}, spot ? spot.hint : '')),
       h('button', { class: 'primary', onclick: () => setPhase('find') }, ico('search'), 'Go searching')));
@@ -536,7 +544,7 @@ export async function onSpotClick(spot) {
   renderSide();
   const cat = CATEGORIES.find((c) => c.id === spot.category);
   toast(`${cat?.label ?? spot.category} unlocked!`);
-  if (ROOM_SPOTS.every((s) => state.spots[s.id])) finaleNote().then(() => setPhase('decorate'));
+  if (spots().every((s) => state.spots[s.id])) finaleNote().then(() => setPhase('decorate'));
 }
 
 // ---------- top bar ----------
@@ -552,7 +560,7 @@ const syncNight = () => {
 };
 
 export function initUI() {
-  $('#phases').replaceChildren(...[['tree', 'Tree'], ['find', 'Find'], ['decorate', 'Decorate']].map(([p, l], i) =>
+  $('#phases').replaceChildren(...[['tree', 'Tree & place'], ['find', 'Find'], ['decorate', 'Decorate']].map(([p, l], i) =>
     h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, h('span', { class: 'face' }, h('span', { class: 'n' }, String(i + 1)), ' ' + l))));
   const night = h('button', { 'data-testid': 'night', title: 'Room lights on/off', 'aria-label': 'Room lights', 'aria-pressed': 'false', onclick: () => { state.dark = !state.dark; syncNight(); } });
   const sep = () => h('span', { class: 'sep' });
@@ -583,7 +591,7 @@ export function initUI() {
   if (restored) dropCheckpoint(); // so Ctrl+Z can't undo the restore back to a bare tree
   const skipFind = new URLSearchParams(location.search).has('skipfind');
   if (skipFind) {
-    for (const s of ROOM_SPOTS) { state.spots[s.id] = 'found'; state.unlocked[s.category] = true; }
+    for (const s of spots()) { state.spots[s.id] = 'found'; state.unlocked[s.category] = true; }
   }
   renderTray();
   syncNight();

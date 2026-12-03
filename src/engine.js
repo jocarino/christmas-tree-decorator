@@ -7,7 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { state, checkpoint, dropCheckpoint } from './state.js';
 import { catalog } from './catalog.js';
 import { buildTree } from './scene/tree3d.js';
-import { buildRoom, ROOM_SPOTS } from './scene/room3d.js';
+import { buildRoom, spotsFor } from './scene/room3d.js';
 import { buildPeople, groupHalfWidth } from './scene/people3d.js';
 
 /** Transient UI state (not saved / not undoable). */
@@ -24,7 +24,7 @@ export const emit = (reason) => ui.listeners.forEach((f) => f(reason));
 export const typeOf = (item) => catalog.get(item.cat, item.type);
 
 let renderer, scene, camera, controls, composer, bloom, canvas;
-let room, people, treeObj = null, treeKey = '';
+let room, roomLoc = null, people, treeObj = null, treeKey = '';
 const itemRoot = new THREE.Group();
 const cache = new Map(); // item id -> { key, wrapper, obj, hit }
 const raycaster = new THREE.Raycaster();
@@ -376,7 +376,7 @@ function hitSpot(cx, cy) {
   if (!room) return null;
   setRay(cx, cy);
   let best = null;
-  for (const s of ROOM_SPOTS) {
+  for (const s of spotsFor(state.location)) {
     const obj = room.spots[s.id];
     if (!obj) continue;
     const h = raycaster.intersectObject(obj, true)[0];
@@ -393,6 +393,7 @@ export function toClient(v3) {
 
 // ---------- camera ----------
 // Per-phase framing. Positions are relative to the tree's mid-height / size so it always fits.
+const FOV = 42;
 let camGoal = null;
 function phaseCamera() {
   const g = getGeom(), mid = (g.topY - 0.1) / 2, h = g.topY + 0.9; // topper above the tip + floor round the pot (presents)
@@ -426,6 +427,11 @@ function applyViewOffset() {
   const side = photo ? 0 : w > 900 ? 310 : 250, top = 64, bottom = viewBottom();
   const cx = side + (w - side) / 2, cy = top + (h - top - bottom) / 2;
   camera.setViewOffset(w, h, -(cx - w / 2), -(cy - h / 2), w, h);
+  // The find view is framed for a 1440x900 window and the camera can't step back (the room's front wall),
+  // so on narrower windows widen the lens until the same width of room fits beside the side panel.
+  const ref = (1440 - 310) / (900 - 64), aspect = (w - side) / Math.max(1, h - top);
+  const k = ui.phase === 'find' ? THREE.MathUtils.clamp(ref / aspect, 1, 1.8) : 1;
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * k));
 }
 
 function resize() {
@@ -447,9 +453,10 @@ export function render() {
   ui.darkAmt += ((state.dark ? 1 : 0) - ui.darkAmt) * Math.min(1, dt * 4);
   Object.assign(env, {
     t, dt, dark: ui.darkAmt, tree: state.tree, phase: ui.phase, selected: ui.selectedId,
-    spots: state.spots, hoverSpot: ui.hoverSpot, nextSpot: ROOM_SPOTS.find((s) => !state.spots[s.id])?.id ?? null, pointAt: !!ui.pointAt,
+    spots: state.spots, hoverSpot: ui.hoverSpot, nextSpot: spotsFor(state.location).find((s) => !state.spots[s.id])?.id ?? null, pointAt: !!ui.pointAt,
   });
   env.geom = getGeom();
+  if (state.location !== roomLoc) setRoom();
   if (ui.phase !== lastPhase) { lastPhase = ui.phase; applyViewOffset(); camera.updateProjectionMatrix(); focusCamera(); }
   if (camGoal) {
     const k = Math.min(1, dt * 3.5);
@@ -614,6 +621,16 @@ function wheel(e) {
   emit('transform');
 }
 
+/** (Re)build the location the tree stands in. */
+function setRoom() {
+  if (room) { scene.remove(room.group); room.dispose(); }
+  roomLoc = state.location;
+  room = buildRoom(env, roomLoc);
+  scene.add(room.group);
+  ui.hoverSpot = null;
+  shadowDirty = true;
+}
+
 export function initEngine(el, hooks) {
   canvas = el;
   onSpotClick = hooks.onSpotClick;
@@ -627,7 +644,7 @@ export function initEngine(el, hooks) {
   renderer.shadowMap.autoUpdate = false;
   scene = new THREE.Scene();
   scene.background = new THREE.Color('#1a0f0a');
-  camera = new THREE.PerspectiveCamera(42, 1, 0.05, 60);
+  camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 60);
   camera.position.set(0, 1.4, 4.4);
   // our listeners first, so a press on a decoration can switch orbiting off before OrbitControls sees it
   canvas.addEventListener('pointerdown', pointerDown);
@@ -651,8 +668,7 @@ export function initEngine(el, hooks) {
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   env = { three: THREE, camera, scene, renderer, getImage, strandPath, resample, t: 0, dt: 0, dark: 0 };
-  room = buildRoom(env);
-  scene.add(room.group);
+  setRoom();
   scene.add(itemRoot);
   people = buildPeople();
   scene.add(people.group);

@@ -415,3 +415,32 @@ test('the tree autosaves when you leave and comes back on reload', async ({ page
   expect((await s(page)).items.length).toBe(1);
   await expect(page.locator('body')).toHaveAttribute('data-phase', 'decorate');
 });
+
+test('every location can be picked and all five of its hiding spots clicked open', async ({ page }) => {
+  const errors = trackErrors(page);
+  for (const loc of ['cabin', 'workshop', 'kitchen', 'lighthouse', 'village']) {
+    await page.locator('.phase-tab[data-phase=tree]').click();
+    await page.locator(`[data-location=${loc}]`).click();
+    await expect(page.locator(`[data-location=${loc}]`)).toHaveClass(/active/);
+    await page.getByTestId('to-find').click();
+    if (loc === 'cabin') await page.getByTestId('elf-intro-go').click(); // the intro shows once per visit
+    await settle(page);
+    for (let i = 0; i < 5; i++) {
+      const target = await page.evaluate(() => {
+        const s = __game.ROOM_SPOTS.find((s) => !__game.state.spots[s.id]);
+        return { ...__game.spotScreenPoint(s.id), id: s.id, hint: s.hint };
+      });
+      expect(target.id.startsWith(loc === 'workshop' ? 'shop' : loc === 'village' ? 'square' : loc === 'lighthouse' ? 'light' : loc)).toBe(true);
+      await expect(page.getByTestId('hint')).toHaveText(target.hint);
+      await page.mouse.click(target.x, target.y);
+      await expect(page.getByTestId('box')).toBeVisible();
+      await page.getByTestId('box').click();
+      await expect(page.getByTestId('unpack')).toBeEnabled({ timeout: 5000 });
+      await page.getByTestId('unpack').click();
+      await expect(page.getByTestId('box')).toBeHidden();
+      expect(await page.evaluate((id) => __game.state.spots[id], target.id)).toBe('found');
+    }
+    await page.getByTestId('elf-finale-go').click();
+  }
+  expect(errors).toEqual([]);
+});

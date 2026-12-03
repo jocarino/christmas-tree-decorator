@@ -27,10 +27,14 @@ must be fast (< ~30 ms) — use `InstancedMesh` / merged geometry for needles/br
 ## Room (`src/scene/room3d.js`)
 
 ```js
-export const ROOM_SPOTS = [{ id, label, category, hint }]   // 5 spots, one per category, in hint order
-export function buildRoom(env)   // -> { group, spots: { [id]: THREE.Object3D }, update(env) }
+export const LOCATIONS = [{ id, name, spots, build, dims?, hemi? }]   // house first; the rest in locations3d.js
+export const spotsFor = (locId) => spots                             // 5 spots { id, label, category, call, hint, nudge, quip }, one per category, in hint order
+export function buildRoom(env, locId)   // -> { group, spots: { [id]: THREE.Object3D }, update(env), dispose() }
 ```
-- A cosy living room around the tree. Room interior roughly x −4..4, z −3.5..3.5, ceiling ~3 m. Keep a clear
+- `state.location` picks the location; the engine rebuilds the room when it changes. Spot ids are unique across
+  locations (found state is per spot), unlocked categories are global. Shared builders and the spot primitives
+  (chest, cabinet, door, box, lid, floor hatch) live in `roomkit.js`.
+- The house: a cosy living room around the tree. Room interior roughly x −4..4, z −3.5..3.5, ceiling ~3 m. Keep a clear
   circle of radius ~1.3 m around the tree. Camera usually sits around (0, 1.6, 4.2) looking at the tree, and pulls
   back/up in the Find phase — the 5 spots must be visible from there.
 - `spots[id]` is the clickable object for that hiding place (engine raycasts it + its children).

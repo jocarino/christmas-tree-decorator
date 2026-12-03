@@ -1,30 +1,32 @@
-// Cosy storybook living room around the tree. Static furniture is merged per material (few draw calls);
-// hiding spots are their own groups (cloned materials so they can glow) with animated doors/lids.
-// The room owns the lighting: hemisphere + warm key (shadows) + moonlight (shadows) + fire and lamp point lights + env map.
+// The locations the tree can stand in. The cosy living room is built here; the others live in locations3d.js.
+// Static furniture is merged per material (few draw calls); hiding spots are their own groups (cloned materials so they
+// can glow) with animated doors/lids. The room owns the lighting: hemisphere + one key light that is the sun by day and
+// moonlight at night + the location's own point lights (fire, lamps) + env map.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { TAU, clamp, rng, canvasTex } from './util3d.js';
+import { TAU, clamp, rng } from './util3d.js';
 import * as TX from './roomtex.js';
+import { Builder, M, mul, pivot, boxGeo, rect, makeMats, visibleBox, makeEnvMap, snowfall } from './roomkit.js';
+import { MORE_LOCATIONS } from './locations3d.js';
 
-// hint = the elf's riddle (step 0), nudge = vaguer help (step 1), quip = the elf's grumble once that box is found.
-export const ROOM_SPOTS = [
-  { id: 'attic', label: 'up in the attic', category: 'lights',
+// hint = the elf's riddle (step 0), nudge = vaguer help (step 1), quip = the elf's grumble once that box is found,
+// call = the label over the glowing arrow.
+const HOUSE_SPOTS = [
+  { id: 'attic', label: 'up in the attic', category: 'lights', call: 'Search the attic!',
     hint: 'Your twinkly lights went up, up, UP, where dusty boxes sleep. Look for a little square door that isn\'t on any wall.',
     nudge: 'Stop staring at the floor. Ever tried looking at the ceiling?', quip: 'WHAT?! Already? Beginner\'s luck…' },
-  { id: 'dresser', label: 'the dresser', category: 'baubles',
+  { id: 'dresser', label: 'the dresser', category: 'baubles', call: 'Search the dresser!',
     hint: 'I hid the shiny round things with some flat round friends. They stand in a row all year, waiting for Sunday dinner.',
     nudge: 'Plates, plates, plates… something round is hiding among the round things.', quip: 'Hmph. You didn\'t break a single plate. Boring.' },
-  { id: 'sofa', label: 'behind the sofa', category: 'ornaments',
+  { id: 'sofa', label: 'behind the sofa', category: 'ornaments', call: 'Look behind the sofa!',
     hint: 'I had a nap on something soft and squishy with two tartan pillows. When I woke up I\'d \u2018accidentally\u2019 left a box behind it. Oops.',
     nudge: 'Comfy seat, plaid pillows… look BEHIND, not on top.', quip: 'Hey! That was my nap spot!' },
-  { id: 'stairs', label: 'under the stairs', category: 'toppers',
+  { id: 'stairs', label: 'under the stairs', category: 'toppers', call: 'Look under the stairs!',
     hint: 'The star sleeps in a little room with a slanted ceiling. People stomp over its roof all day and never knock. It has a brass knob and a creaky secret.',
     nudge: 'Step… step… step… what\'s underneath all those steps?', quip: 'Okay, okay, you\'re good at this. Grr.' },
-  { id: 'fireplace', label: 'by the fireplace', category: 'extras',
+  { id: 'fireplace', label: 'by the fireplace', category: 'extras', call: 'Peek by the fireplace!',
     hint: 'Last one! Somewhere toasty, where three stockings hang and two candles glow. Find the treasure chest and warm your toes.',
     nudge: 'Follow the crackle and pop. Beside the fire, not in it!', quip: 'Fine, FINE. That was my best hiding spot.' },
-];const CALL = { attic: 'Search the attic!', dresser: 'Search the dresser!', sofa: 'Look behind the sofa!', stairs: 'Look under the stairs!', fireplace: 'Peek by the fireplace!' };
+];
 
 // room dimensions (m)
 const W = 4, BACK = -3.5, FRONT = 7.2, CEIL = 3, WAIN = 0.95;
@@ -33,116 +35,7 @@ const FIRE = { x0: 1.75, x1: 2.85, d: 0.45, ox0: 2.0, ox1: 2.6, oy: 0.8 };
 const HATCH = { x: 1.6, z: -1.0, s: 0.8 };
 const STAIR = { x0: -1.0, run: 0.25, rise: 0.2, n: 12, z0: BACK, z1: -2.6 };
 
-// ---------- geometry helpers ----------
-const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _v = new THREE.Vector3(), _s = new THREE.Vector3();
-const M = (x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0, s = 1) =>
-  new THREE.Matrix4().compose(_v.set(x, y, z), _q.setFromEuler(_e.set(rx, ry, rz, 'YXZ')), typeof s === 'number' ? _s.setScalar(s) : _s.set(...s));
-const mul = (a, b) => (a ? a.clone().multiply(b) : b);
 
-/** Planar UVs in metres (box projection on the dominant normal axis), so textures keep a constant scale. */
-function worldUV(g, tile) {
-  const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
-  for (let i = 0; i < p.count; i++) {
-    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
-    const [u, v] = ay >= ax && ay >= az ? [p.getX(i), p.getZ(i)] : ax >= az ? [p.getZ(i), p.getY(i)] : [p.getX(i), p.getY(i)];
-    uv.setXY(i, u / tile, v / tile);
-  }
-}
-
-class Builder {
-  constructor() { this.b = new Map(); }
-  add(mat, geo, m4 = null, { cast = true, receive = false, uv = 0 } = {}) {
-    if (m4) geo.applyMatrix4(m4);
-    if (uv) worldUV(geo, uv);
-    const key = mat.uuid + cast + receive;
-    let e = this.b.get(key);
-    if (!e) this.b.set(key, (e = { mat, geos: [], cast, receive }));
-    e.geos.push(geo.index ? geo.toNonIndexed() : geo);
-    if (geo.index) geo.dispose();
-  }
-  box(mat, frame, x0, y0, z0, x1, y1, z1, opts) {
-    this.add(mat, new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), frame, opts);
-  }
-  rbox(mat, frame, x0, y0, z0, x1, y1, z1, r, opts) {
-    this.add(mat, new RoundedBoxGeometry(x1 - x0, y1 - y0, z1 - z0, 2, r).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), frame, opts);
-  }
-  finish(parent, clone = false) {
-    const mats = [];
-    for (const e of this.b.values()) {
-      const g = mergeGeometries(e.geos);
-      e.geos.forEach((x) => x.dispose());
-      const mat = clone ? e.mat.clone() : e.mat;
-      const mesh = new THREE.Mesh(g, mat);
-      mesh.castShadow = e.cast; mesh.receiveShadow = e.receive;
-      parent.add(mesh);
-      mats.push(mat);
-    }
-    this.b.clear();
-    return mats;
-  }
-}
-
-/** Object3D at frame * local(x,y,z, ry), for animated parts. */
-function pivot(parent, frame, x, y, z, ry = 0) {
-  const o = new THREE.Object3D();
-  mul(frame, M(x, y, z, ry)).decompose(o.position, o.quaternion, o.scale);
-  parent.add(o);
-  const inner = new THREE.Object3D(); // animate this one; the outer keeps the placement rotation
-  o.add(inner);
-  return inner;
-}
-function meshAt(parent, geo, mat, x = 0, y = 0, z = 0, cast = true) {
-  const m = new THREE.Mesh(geo, mat);
-  m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true;
-  parent.add(m);
-  return m;
-}
-const boxGeo = (x0, y0, z0, x1, y1, z1) => new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-const rect = (path, x0, y0, x1, y1) => path.moveTo(x0, y0).lineTo(x1, y0).lineTo(x1, y1).lineTo(x0, y1).lineTo(x0, y0);
-
-// ---------- materials ----------
-function makeMats() {
-  const std = (o) => new THREE.MeshStandardMaterial(o);
-  const lam = (o) => { delete o.roughness; return new THREE.MeshLambertMaterial(o); }; // matte, cheaper (no specular/env)
-  return {
-    floor: lam({ map: TX.floor(), roughness: 0.5, color: '#ffffff' }), // no bump: it doubled the floor's cost on an iGPU
-    paper: lam({ map: TX.wallpaper(), roughness: 0.92 }),
-    wain: lam({ map: TX.wainscot(), roughness: 0.55 }),
-    trim: lam({ color: '#6a3f24', map: TX.grain(), roughness: 0.5 }),
-    paint: lam({ color: '#efe3cc', roughness: 0.65 }),
-    ceil: lam({ color: '#f1e4cb', map: TX.plaster(), roughness: 1 }),
-    beam: lam({ color: '#5c3720', map: TX.grain(), roughness: 0.75 }),
-    brick: lam({ map: TX.brick(), bumpMap: TX.brick(), bumpScale: 2, roughness: 0.92 }),
-    stone: lam({ color: '#a1958a', map: TX.plaster(), roughness: 0.8 }),
-    soot: lam({ color: '#140d0a', roughness: 1, side: THREE.BackSide }),
-    dark: lam({ color: '#2b1d14', roughness: 1, side: THREE.BackSide }),
-    velvet: lam({ color: '#3f7559', map: TX.fabric(), roughness: 0.78 }),
-    tartan: lam({ map: TX.tartan(), roughness: 0.9 }),
-    dresser: lam({ color: '#6c8c80', map: TX.grain(), roughness: 0.6 }),
-    china: std({ map: TX.plate(), roughness: 0.25 }),
-    porcelain: std({ color: '#f4f1ea', roughness: 0.25 }),
-    brass: std({ color: '#d4a84c', metalness: 1, roughness: 0.3 }),
-    iron: std({ color: '#2a2622', metalness: 0.7, roughness: 0.5 }),
-    card: lam({ color: '#c49360', map: TX.cardboard(), roughness: 0.92 }),
-    chest: lam({ color: '#8a5530', map: TX.grain(), roughness: 0.6 }),
-    red: lam({ color: '#b3202a', map: TX.fabric(), roughness: 0.9 }),
-    green: lam({ color: '#2a6b3a', map: TX.fabric(), roughness: 0.9 }),
-    cuff: lam({ color: '#f6f1e8', map: TX.fabric(), roughness: 1 }),
-    garland: lam({ color: '#2a5a30', map: TX.fabric(), roughness: 0.95 }),
-    berry: std({ color: '#c8102e', roughness: 0.35 }),
-    candle: std({ color: '#f3e6c8', roughness: 0.5, emissive: '#3a2410', emissiveIntensity: 0.3 }),
-    shade: lam({ color: '#f3dfb4', map: TX.fabric(), roughness: 0.9, side: THREE.DoubleSide, emissive: '#ffb860', emissiveIntensity: 0.6 }),
-    curtain: lam({ color: '#b9862f', map: TX.fabric(), roughness: 0.85, side: THREE.DoubleSide }),
-    ladder: lam({ color: '#b98d5c', map: TX.grain(), roughness: 0.7 }),
-    mirror: std({ color: '#d8dee4', metalness: 1, roughness: 0.06 }),
-    painting: lam({ map: TX.painting(), roughness: 0.6 }),
-    books: lam({ map: TX.books(), roughness: 0.8 }),
-    rug: lam({ map: TX.rug(), roughness: 0.95 }),
-    glass: new THREE.MeshBasicMaterial({ map: TX.frost(), transparent: true, depthWrite: false, opacity: 1 }),
-    outside: new THREE.MeshBasicMaterial({ map: TX.night() }),
-    snowOut: new THREE.MeshBasicMaterial({ color: '#8d9cc0' }),
-  };
-}
 
 // ---------- room pieces ----------
 function shell(B, BL, BR, BB, BC, mat) {
@@ -505,38 +398,11 @@ function spotFireplace(mat) {
   return { g, mats, anim: (k) => { lid.rotation.x = -k * 1.9; } };
 }
 
-/** World bbox of visible, rendered meshes (skips the folded ladder and invisible hit boxes). */
-function visibleBox(obj) {
-  obj.updateWorldMatrix(true, true);
-  const box = new THREE.Box3(), b = new THREE.Box3();
-  obj.traverseVisible((o) => {
-    if (!o.isMesh || o.material.visible === false) return;
-    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-    box.union(b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld));
-  });
-  return box;
-}
 
-// ---------- environment map (warm room reflections for metals) ----------
-function makeEnvMap(renderer) {
-  if (!renderer) return null;
-  const s = new THREE.Scene();
-  const sphere = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), new THREE.MeshBasicMaterial({ map: TX.envPano(), side: THREE.BackSide }));
-  s.add(sphere);
-  const pm = new THREE.PMREMGenerator(renderer);
-  const rt = pm.fromScene(s, 0.02, 0.1, 100);
-  pm.dispose(); sphere.geometry.dispose(); sphere.material.dispose();
-  return rt.texture;
-}
-
-// ---------- build ----------
-export function buildRoom(env = {}) {
-  const mat = makeMats();
-  const group = new THREE.Group(); group.name = 'room';
-  const base = new THREE.Group(), back = new THREE.Group(), left = new THREE.Group(), right = new THREE.Group(), ceil = new THREE.Group(), front = new THREE.Group();
-  group.add(base, back, left, right, ceil, front);
+// ---------- the house ----------
+function buildHouse({ mat, G }) {
+  const { base, back, left, right, ceil, front } = G;
   const B = new Builder(), BB = new Builder(), BL = new Builder(), BR = new Builder(), BC = new Builder(), BF = new Builder();
-
   shell(B, BL, BR, BB, BC, mat);
   windowWall(BB, mat, back);
   frontWall(BF, mat);
@@ -553,20 +419,63 @@ export function buildRoom(env = {}) {
   BR.add(mat.trim, new THREE.CylinderGeometry(0.22, 0.22, 0.03, 24), M(3.35, 0.55, 0.6));
   BR.add(mat.trim, new THREE.CylinderGeometry(0.03, 0.04, 0.55, 10), M(3.35, 0.275, 0.6));
   BR.add(mat.red, new THREE.CylinderGeometry(0.04, 0.035, 0.09, 14), M(3.3, 0.61, 0.62));
-  // window wall for the right wall too, but just a painting rail look: keep simple
   B.finish(base); BB.finish(back); BL.finish(left); BR.finish(right); BC.finish(ceil); BF.finish(front);
   // walls receive but don't cast for the key light… except the back wall, which frames the moonbeam
   back.children.forEach((m) => { if (m.material === mat.paper || m.material === mat.wain) { m.castShadow = true; m.material.shadowSide = THREE.DoubleSide; } });
 
+  const fireLight = new THREE.PointLight('#ff8636', 6, 0, 2);
+  fireLight.position.set((FIRE.ox0 + FIRE.ox1) / 2, 0.45, BACK + FIRE.d + 0.35);
+  const lampLight = new THREE.PointLight('#ffc27a', 3.2, 0, 2);
+  lampLight.position.set(-3.4, 1.45, 0.75);
+  const snow = snowfall(back, [-3, 3.5], [0, 4], [BACK - 2.85, BACK - 0.35]); // outside the window
+
+  return {
+    makers: { attic: spotAttic, dresser: spotDresser, sofa: spotSofa, stairs: spotStairs, fireplace: spotFireplace },
+    parentOf: { attic: ceil, dresser: back, sofa: left, stairs: back, fireplace: back },
+    lights: [fireLight, lampLight],
+    update(e, dark, t, dt) {
+      const fl = 0.82 + 0.1 * Math.sin(t * 11.3) + 0.07 * Math.sin(t * 17.9 + 1.3) + 0.05 * Math.sin(t * 29.1 + 0.4);
+      fireLight.intensity = THREE.MathUtils.lerp(5, 7, dark) * fl;
+      lampLight.intensity = THREE.MathUtils.lerp(2.4, 3.2, dark);
+      mat.shade.emissiveIntensity = THREE.MathUtils.lerp(0.5, 1.4, dark);
+      fire.flames.forEach((f, i) => {
+        const k = 0.75 + 0.25 * Math.sin(t * (9 + i * 2.3) + i * 1.7) + 0.1 * Math.sin(t * 23 + i);
+        f.scale.set(0.2 + 0.04 * Math.sin(t * 7 + i), (0.42 + (i % 3 === 1 ? 0.14 : 0)) * k, 1);
+        f.material.opacity = 0.75 + 0.25 * k;
+      });
+      fire.candles.forEach((f, i) => { f.scale.y = 0.085 + 0.012 * Math.sin(t * 13 + i * 2); });
+      fire.embers.material.opacity = 0.7 + 0.2 * fl;
+      if (back.visible) snow(t, dt);
+    },
+  };
+}
+
+// ---------- locations ----------
+export const LOCATIONS = [
+  { id: 'house', name: 'Cosy house', spots: HOUSE_SPOTS, build: buildHouse },
+  ...MORE_LOCATIONS,
+];
+const locOf = (id) => LOCATIONS.find((l) => l.id === id) ?? LOCATIONS[0];
+export const spotsFor = (id) => locOf(id).spots;
+
+/** Builds location `locId` around the tree -> { group, spots, update(env), dispose() }. */
+export function buildRoom(env = {}, locId = 'house') {
+  const L = locOf(locId), SPOTS = L.spots;
+  // stage-set box: walls in these groups hide when the camera is beyond them (locations without walls leave them empty)
+  const { w = W, back: BK = BACK, front: FR = FRONT, ceil: CL = CEIL } = L.dims ?? {};
+  const mat = makeMats();
+  const group = new THREE.Group(); group.name = 'room';
+  const G = { base: new THREE.Group(), back: new THREE.Group(), left: new THREE.Group(), right: new THREE.Group(), ceil: new THREE.Group(), front: new THREE.Group() };
+  group.add(...Object.values(G));
+  const R = L.build({ mat, G, env });
+
   // spots
   const spots = {}, info = {};
-  const makers = { attic: spotAttic, dresser: spotDresser, sofa: spotSofa, stairs: spotStairs, fireplace: spotFireplace };
-  const parentOf = { attic: ceil, dresser: back, sofa: left, stairs: back, fireplace: back };
-  for (const s of ROOM_SPOTS) {
-    const r = makers[s.id](mat);
+  for (const s of SPOTS) {
+    const r = R.makers[s.id](mat);
     r.g.name = 'spot-' + s.id;
-    parentOf[s.id].add(r.g);
-    if (r.extra) parentOf[s.id].add(r.extra);
+    R.parentOf[s.id].add(r.g);
+    if (r.extra) R.parentOf[s.id].add(r.extra);
     spots[s.id] = r.g;
     r.anim(0);
     const box = visibleBox(r.g);
@@ -575,7 +484,8 @@ export function buildRoom(env = {}) {
   }
 
   // lights
-  const hemi = new THREE.HemisphereLight('#ffe8cc', '#5c3a26', 0.9);
+  const [sky, ground, dayHemi = 0.85] = L.hemi ?? ['#ffe8cc', '#5c3a26'];
+  const hemi = new THREE.HemisphereLight(sky, ground, dayHemi);
   // One shadow-casting light that is the warm key by day and swings round to moonlight through the window at night
   // (a single shadow map instead of two: shadow sampling is the costliest part of the room on an iGPU).
   const key = new THREE.DirectionalLight('#ffd9a8', 2.2);
@@ -586,22 +496,10 @@ export function buildRoom(env = {}) {
   const MOON = { pos: new THREE.Vector3(-1.2, 4.3, -9), at: new THREE.Vector3(0.4, 0.5, 1.2), col: new THREE.Color('#9fb6ff') };
   const moonish = (k) => { key.position.lerpVectors(SUN.pos, MOON.pos, k); key.target.position.lerpVectors(SUN.at, MOON.at, k); key.color.lerpColors(SUN.col, MOON.col, k); };
   moonish(0);
-  const fireLight = new THREE.PointLight('#ff8636', 6, 0, 2);
-  fireLight.position.set((FIRE.ox0 + FIRE.ox1) / 2, 0.45, BACK + FIRE.d + 0.35);
-  const lampLight = new THREE.PointLight('#ffc27a', 3.2, 0, 2);
-  lampLight.position.set(-3.4, 1.45, 0.75);
-  group.add(hemi, key, key.target, fireLight, lampLight);
+  group.add(hemi, key, key.target, ...R.lights);
 
-  const envMap = makeEnvMap(env.renderer);
-  if (envMap && env.scene) env.scene.environment = envMap;
-
-  // falling snow outside the window
-  const SN = 420, snowPos = new Float32Array(SN * 3), snowVel = new Float32Array(SN), sr = rng(99);
-  for (let i = 0; i < SN; i++) { snowPos.set([-3 + sr() * 6.5, sr() * 4, BACK - 0.35 - sr() * 2.5], i * 3); snowVel[i] = 0.25 + sr() * 0.35; }
-  const snowGeo = new THREE.BufferGeometry(); snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
-  const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({ map: TX.dot(), size: 0.045, transparent: true, depthWrite: false, color: '#f4f8ff' }));
-  snow.frustumCulled = false;
-  back.add(snow);
+  // built once per page: every location shares the warm reflections
+  if (env.scene && !env.scene.environment) env.scene.environment = makeEnvMap(env.renderer);
 
   // hints
   const hint = new THREE.Group(); hint.visible = false; group.add(hint);
@@ -609,12 +507,12 @@ export function buildRoom(env = {}) {
   halo.renderOrder = 998;
   const arrow = new THREE.Sprite(new THREE.SpriteMaterial({ map: TX.arrow(), color: new THREE.Color(1.5, 1.35, 1.0), depthTest: false, depthWrite: false, toneMapped: false, transparent: true }));
   arrow.renderOrder = 1000; arrow.scale.set(0.42, 0.42, 1);
-  const labelMats = Object.fromEntries(ROOM_SPOTS.map((s) => [s.id, new THREE.SpriteMaterial({ map: TX.label(CALL[s.id]), depthTest: false, depthWrite: false, transparent: true, color: new THREE.Color(0.92, 0.92, 0.92) })]));
-  const label = new THREE.Sprite(labelMats.attic);
+  const labelMats = Object.fromEntries(SPOTS.map((s) => [s.id, new THREE.SpriteMaterial({ map: TX.label(s.call), depthTest: false, depthWrite: false, transparent: true, color: new THREE.Color(0.92, 0.92, 0.92) })]));
+  const label = new THREE.Sprite(labelMats[SPOTS[0].id]);
   label.renderOrder = 1001; label.scale.set(1.75, 0.4375, 1);
   hint.add(halo, arrow, label);
   const sparkles = {};
-  for (const s of ROOM_SPOTS) {
+  for (const s of SPOTS) {
     const I = info[s.id], n = 9, pos = new Float32Array(n * 3), r = rng(s.id.length * 31);
     for (let i = 0; i < n; i++) pos.set([I.center.x + (r() - 0.5) * Math.max(0.4, I.size.x), I.center.y + (r() - 0.5) * Math.max(0.4, I.size.y) * 0.8, I.center.z + (r() - 0.5) * Math.max(0.4, I.size.z)], i * 3);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -630,44 +528,24 @@ export function buildRoom(env = {}) {
     const t = e.t ?? 0, dt = e.dt ?? 0.016, dark = clamp(e.dark ?? 0), cam = e.camera;
     // stage-set: hide whatever stands between an outside camera and the tree
     if (cam) {
-      ceil.visible = cam.position.y < CEIL - 0.02;
-      back.visible = cam.position.z > BACK + 0.05;
-      left.visible = cam.position.x > -W + 0.05;
-      right.visible = cam.position.x < W - 0.05;
-      front.visible = cam.position.z < FRONT - 0.05;
+      G.ceil.visible = cam.position.y < CL - 0.02;
+      G.back.visible = cam.position.z > BK + 0.05;
+      G.left.visible = cam.position.x > -w + 0.05;
+      G.right.visible = cam.position.x < w - 0.05;
+      G.front.visible = cam.position.z < FR - 0.05;
     }
-    // lighting (night = room lights off; fire, lamp and moon remain)
-    hemi.intensity = lerp(0.85, 0.15, dark);
+    // lighting (night = room lights off; the location's fires, lamps and the moon remain)
+    hemi.intensity = lerp(dayHemi, 0.15, dark);
     const km = THREE.MathUtils.smoothstep(dark, 0.25, 0.75);
     moonish(km);
     key.intensity = km < 0.5 ? lerp(2.3, 0.1, km * 2) : lerp(0.1, 0.9, km * 2 - 1);
     if (e.scene) e.scene.environmentIntensity = lerp(0.55, 0.15, dark);
-    const fl = 0.82 + 0.1 * Math.sin(t * 11.3) + 0.07 * Math.sin(t * 17.9 + 1.3) + 0.05 * Math.sin(t * 29.1 + 0.4);
-    fireLight.intensity = lerp(5, 7, dark) * fl;
-    lampLight.intensity = lerp(2.4, 3.2, dark);
-    mat.shade.emissiveIntensity = lerp(0.5, 1.4, dark);
-    fire.flames.forEach((f, i) => {
-      const k = 0.75 + 0.25 * Math.sin(t * (9 + i * 2.3) + i * 1.7) + 0.1 * Math.sin(t * 23 + i);
-      f.scale.set(0.2 + 0.04 * Math.sin(t * 7 + i), (0.42 + (i % 3 === 1 ? 0.14 : 0)) * k, 1);
-      f.material.opacity = 0.75 + 0.25 * k;
-    });
-    fire.candles.forEach((f, i) => { f.scale.y = 0.085 + 0.012 * Math.sin(t * 13 + i * 2); });
-    fire.embers.material.opacity = 0.7 + 0.2 * fl;
-    // snow
-    if (back.visible) {
-      const p = snowGeo.attributes.position.array;
-      for (let i = 0; i < SN; i++) {
-        p[i * 3 + 1] -= snowVel[i] * dt;
-        p[i * 3] += Math.sin(t * 0.8 + i) * 0.08 * dt;
-        if (p[i * 3 + 1] < 0) p[i * 3 + 1] += 4;
-      }
-      snowGeo.attributes.position.needsUpdate = true;
-    }
+    R.update(e, dark, t, dt);
     // spots: opened when found; glow / sparkles / arrow / label in the find phase
     const finding = e.phase === 'find';
     hint.visible = finding;
     const pulse = 0.5 + 0.5 * Math.sin(t * 4);
-    for (const s of ROOM_SPOTS) {
+    for (const s of SPOTS) {
       const I = info[s.id], found = e.spots?.[s.id] === 'found';
       I.open += ((found ? 1 : 0) - I.open) * Math.min(1, dt * 3);
       if (Math.abs(I.open - (found ? 1 : 0)) < 0.001) I.open = found ? 1 : 0;
@@ -686,7 +564,7 @@ export function buildRoom(env = {}) {
     const next = finding && e.pointAt && e.nextSpot && info[e.nextSpot];
     halo.visible = arrow.visible = label.visible = !!next;
     if (next) {
-      const I = next, up = e.nextSpot !== 'attic', bob = Math.sin(t * 3) * 0.07;
+      const I = next, up = I.top < 2.3, bob = Math.sin(t * 3) * 0.07; // high spots (ceiling hatch, wall clock) get the arrow below
       const sz = Math.max(I.size.x, I.size.y, I.size.z);
       halo.position.copy(I.center);
       halo.scale.setScalar(Math.min(2.6, sz * 1.5 + 0.4) * (0.9 + 0.15 * pulse));
@@ -698,5 +576,14 @@ export function buildRoom(env = {}) {
     }
   }
 
-  return { group, spots, update };
+  // textures are module-cached (shared); geometries and materials belong to this build
+  function dispose() {
+    group.traverse((o) => {
+      o.geometry?.dispose();
+      for (const m of [].concat(o.material ?? [])) if (!m.userData.shared) m.dispose();
+    });
+    Object.values(labelMats).forEach((m) => m.dispose());
+  }
+
+  return { group, spots, update, dispose };
 }
