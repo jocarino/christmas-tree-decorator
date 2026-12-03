@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&family=Mountains+of+Christmas:wght@700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&family=Mountains+of+Christmas:wght@700&family=Special+Elite&display=swap');
 
 /* "Ornament box" theme. Paper = panels and story notes, kraft = navigation and things that hang,
    velvet = selected / go / the tray lining. No outlines: surfaces separate by fill and one shadow. */
@@ -175,6 +175,49 @@ body[data-phase=find] #side > button { margin-top: 18px; }
 .elf-note.big p { font-size: 17px; }
 @keyframes elf-in { from { transform: rotate(-6deg) translateY(16px) scale(.92); opacity: 0; } }
 
+/* Jingles himself (src/ui/jingles.js): pops up from behind whatever he grips */
+.jingles { position: absolute; display: block; overflow: visible; pointer-events: none; transform-origin: 50% 100%; animation: jingles-pop .5s .15s cubic-bezier(.2, 1.5, .4, 1) both; }
+@keyframes jingles-pop { from { transform: translateY(26px) scale(.85); opacity: 0; } }
+.elf-note.clue { margin-top: 74px; }
+.elf-note.clue .jingles { right: 4px; top: -82px; width: 104px; }
+.elf-note.clue .elf-quip {
+  position: relative; margin: 0 96px 12px 0; padding: 8px 12px; background: var(--cream); border-radius: 14px;
+  box-shadow: 0 0 0 2px var(--ink); font-size: 14px; line-height: 1.35;
+}
+.elf-note.clue .elf-quip::after { content: ''; position: absolute; right: -9px; top: 6px; border: 7px solid transparent; border-left: 10px solid var(--ink); }
+.elf-note.big.peek { margin-top: 150px; }
+.elf-note.big.peek .jingles { right: 44px; top: -164px; width: 196px; rotate: 5deg; }
+.scribble { text-decoration: underline wavy var(--velvet-500); text-underline-offset: 5px; }
+.elf-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 6px; }
+.elf-foot .elf-sign { margin: 0; }
+.naughty-stamp { padding: 4px 10px; border: 2.5px solid var(--velvet-500); border-radius: 6px; color: var(--velvet-500); font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; rotate: -4deg; }
+
+/* Finale: his wanted poster, stamped CAUGHT */
+.wanted {
+  position: relative; width: min(420px, 100%); box-sizing: border-box; padding: 24px 30px 4px; display: grid; justify-items: center; text-align: center;
+  background: linear-gradient(#e9d3a6, #dfc48f); color: var(--ink); border-radius: 3px; box-shadow: var(--paper-shadow); rotate: -1deg;
+  animation: elf-in .4s cubic-bezier(.2, 1.4, .4, 1);
+}
+.wanted::before { content: ''; position: absolute; top: 10px; width: 14px; height: 14px; border-radius: 50%; background: var(--velvet-500); box-shadow: 0 2px 3px rgba(0,0,0,.4); }
+.wanted p { margin: 0; }
+.wanted-head { font: 54px/1 'Special Elite', monospace; letter-spacing: .06em; text-transform: uppercase; margin-top: 8px !important; }
+.wanted-sub { font: 14px 'Special Elite', monospace; letter-spacing: .1em; text-transform: uppercase; }
+.mugshot {
+  position: relative; width: 240px; height: 160px; margin: 12px 0 6px; overflow: hidden; background: var(--paper);
+  box-shadow: 0 0 0 3px var(--ink); background-image: repeating-linear-gradient(transparent 0 38px, var(--kraft-400) 38px 40px);
+}
+.mugshot .jingles { left: 40px; top: 10px; width: 160px; animation: none; }
+.placard { position: absolute; left: 70px; bottom: 6px; width: 100px; padding: 3px 0; background: var(--ink); color: var(--paper); font: 13px 'Special Elite', monospace; letter-spacing: .1em; }
+.wanted h2 { margin: 6px 0 8px; font: 700 34px/1.1 var(--brand); color: var(--velvet-500); }
+.charges { margin: 0 0 10px; padding: 0; list-style: none; font: 15px/1.6 'Special Elite', monospace; text-align: left; }
+.charges li::before { content: '✓ '; color: var(--holly); font-weight: 700; }
+.wanted .elf-quip { font-size: 15px; line-height: 1.4; }
+.wanted .primary { margin: 14px 0 20px; }
+.caught-stamp {
+  position: absolute; right: 14px; top: 150px; padding: 4px 14px; border: 4px solid rgba(142, 34, 41, .85); border-radius: 8px;
+  color: rgba(142, 34, 41, .85); font: 34px 'Special Elite', monospace; letter-spacing: .1em; text-transform: uppercase; rotate: 14deg;
+}
+
 /* inspector */
 #inspector { top: 84px; right: 16px; width: 268px; max-height: calc(100vh - 270px); overflow: auto; padding: 18px 20px 20px; z-index: 4; }
 .insp-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
@@ -268,5 +311,5 @@ body[data-phase=decorate] #tray { display: flex; }
   button.primary { margin-top: 8px; min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .elf-note, .phase-tab, .tray-tab, .thumb canvas, .toast { animation: none !important; transition: none !important; }
+  .elf-note, .jingles, .wanted, .phase-tab, .tray-tab, .thumb canvas, .toast { animation: none !important; transition: none !important; }
 }

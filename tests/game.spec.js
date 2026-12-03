@@ -43,14 +43,22 @@ function trackErrors(page) {
 async function unlockAllViaHunt(page) {
   await page.getByTestId('to-find').click();
   // Jingles' intro note blocks the room until dismissed
-  await expect(page.getByTestId('elf-intro')).toBeVisible();
+  await expect(page.getByTestId('elf-intro').locator('.jingles[data-mood=wink]')).toBeVisible(); // peeking over the note
   await page.getByTestId('elf-intro-go').click();
   await expect(page.getByTestId('elf-intro')).toBeHidden();
   await settle(page);
   // hint ladder: riddle only, then the vaguer nudge, then the glowing arrow
-  await expect(page.getByTestId('clue-card')).toBeVisible();
+  const elf = page.getByTestId('clue-card').locator('.jingles');
+  await expect(elf).toHaveAttribute('data-mood', 'smug');
   expect(await page.evaluate(() => !!__game.ui.pointAt)).toBe(false);
+  // clicking empty floor makes him cackle a taunt
+  const vp = page.viewportSize();
+  await page.mouse.click(vp.width / 2, vp.height - 40);
+  await expect(elf).toHaveAttribute('data-mood', 'laugh');
+  await expect(page.getByTestId('elf-quip')).toHaveText(/./);
+  await expect(elf).toHaveAttribute('data-mood', 'smug', { timeout: 5000 });
   await page.getByTestId('need-hint').click();
+  await expect(elf).toHaveAttribute('data-mood', 'grumpy');
   await expect(page.getByTestId('nudge')).toHaveText(/ceiling/);
   await page.getByTestId('need-hint').click();
   await expect(page.getByTestId('need-hint')).toHaveCount(0);
@@ -76,6 +84,7 @@ async function unlockAllViaHunt(page) {
     expect(await page.evaluate((c) => __game.state.unlocked[c], target.category)).toBe(true);
     if (i < 4) await expect(page.getByTestId('elf-quip')).toHaveText(/./); // the elf grumbles above the next riddle
   }
+  await expect(page.getByTestId('elf-finale').locator('.jingles[data-mood=sulk]')).toBeVisible(); // his wanted poster, stamped CAUGHT
   await page.getByTestId('elf-finale-go').click();
 }
 
