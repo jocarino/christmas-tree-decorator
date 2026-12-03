@@ -66,14 +66,13 @@ function slider(label, key, min, max, step, obj, onchange) {
   return h('label', { class: 'field' }, h('span', {}, label, val), input);
 }
 
-/** A colour input in a paper well that shows its hex code. */
+/** A colour swatch with its label beside it. */
 function colorField(label, value, attrs, set) {
-  const hex = h('span', {}, value);
   const input = h('input', {
     type: 'color', value, ...attrs,
-    oninput: (e) => { beginEdit(); set(e.target.value); hex.textContent = e.target.value; }, onchange: endEdit,
+    oninput: (e) => { beginEdit(); set(e.target.value); }, onchange: endEdit,
   });
-  return h('label', { class: 'field' }, h('span', {}, label), h('span', { class: 'colorwell' }, input, hex));
+  return h('label', { class: 'field colorfield' }, input, h('span', {}, label));
 }
 
 function treePanel() {

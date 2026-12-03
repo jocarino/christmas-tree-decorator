@@ -131,9 +131,9 @@ body[data-phase=decorate] #side { width: 272px; max-height: calc(100vh - 270px);
 .swatch:hover { transform: scale(1.15); }
 .swatch.on { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--ink); }
 .swatches input[type=color] { width: 22px; height: 22px; box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px transparent; background: conic-gradient(#e44, #ec4, #4c6, #4ae, #a6e, #e44); padding: 3px; }
-.colorwell { height: 36px; border-radius: 8px; background: var(--paper-2); display: flex; align-items: center; gap: 8px; padding: 0 10px 0 7px; font-size: 13px; letter-spacing: .03em; font-variant-numeric: tabular-nums; cursor: pointer; text-transform: uppercase; }
-.colorwell:hover { background: var(--paper-3); }
-.colorwell input[type=color] { width: 22px; height: 22px; }
+.colorfield { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.colorfield > span { margin: 0; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.colorfield input[type=color] { width: 26px; height: 26px; flex: none; }
 .tips { margin: 12px 0 16px; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
 .tips li { display: flex; gap: 9px; }
 .tips li::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--kraft-500); margin-top: 7px; }

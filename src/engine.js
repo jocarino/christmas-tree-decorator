@@ -203,16 +203,19 @@ function buildItem(item, type) {
   catch (e) { console.error(e); obj = new THREE.Group(); }
   wrapper.add(obj);
   cheapGlass(obj);
-  let hit = null;
+  let hit = null, mark = null;
   if (item.kind === 'strand') { // fat invisible tube so thin strands are easy to click
     const path = strandPath(item);
     if (path.length > 1) {
-      hit = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path), Math.min(600, path.length), 0.035, 5),
-        new THREE.MeshBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.22, depthWrite: false, visible: false }));
+      const curve = new THREE.CatmullRomCurve3(path);
+      hit = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(600, path.length), 0.035, 5),
+        new THREE.MeshBasicMaterial({ visible: false }));
       wrapper.add(hit);
+      mark = selDots(curve);
+      wrapper.add(mark);
     }
   }
-  return { wrapper, obj, hit };
+  return { wrapper, obj, hit, mark };
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -434,7 +437,10 @@ export function render() {
 }
 
 function updateSelection() {
-  for (const c of cache.values()) if (c.hit) c.hit.material.visible = !ui.hideUI && c.item?.id === ui.selectedId;
+  for (const c of cache.values()) if (c.mark) {
+    c.mark.visible = !ui.hideUI && c.item?.id === ui.selectedId;
+    if (c.mark.visible) c.mark.material.opacity = 0.65 + 0.35 * Math.sin(clock.elapsedTime * 4);
+  }
   const it = selected();
   const c = it && cache.get(it.id);
   if (!c || it.kind === 'strand' || ui.hideUI) { if (selBox) selBox.visible = false; return; }
@@ -447,6 +453,23 @@ function updateSelection() {
   selBox.position.copy(s.center);
   selBox.material.rotation = clock.elapsedTime * 0.4;
   selBox.scale.setScalar(s.radius * 2.6 * (1 + 0.04 * Math.sin(clock.elapsedTime * 4)));
+}
+/** Sparse twinkling dots along a strand — marks it as selected without a sleeve hiding the strand itself. */
+let dotTex = null;
+function selDots(curve) {
+  if (!dotTex) {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 32;
+    const x = cv.getContext('2d'), g = x.createRadialGradient(16, 16, 0, 16, 16, 16);
+    g.addColorStop(0, 'rgba(255,248,220,1)'); g.addColorStop(0.35, 'rgba(255,211,107,0.9)'); g.addColorStop(1, 'rgba(255,211,107,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 32, 32);
+    dotTex = new THREE.CanvasTexture(cv); dotTex.colorSpace = THREE.SRGBColorSpace; dotTex.userData = { shared: true };
+  }
+  const n = Math.max(2, Math.round(curve.getLength() / 0.14));
+  const pts = new THREE.Points(new THREE.BufferGeometry().setFromPoints(curve.getSpacedPoints(n)),
+    new THREE.PointsMaterial({ map: dotTex, size: 0.06, transparent: true, depthTest: false, depthWrite: false }));
+  pts.renderOrder = 999; pts.visible = false;
+  pts.raycast = () => {}; // Points' default 1-unit pick threshold would swallow clicks meant for empty space
+  return pts;
 }
 /** Soft glowing ring that always faces the camera — marks the selected item without a hard box. */
 function selRing() {
