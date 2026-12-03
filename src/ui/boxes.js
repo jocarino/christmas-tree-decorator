@@ -76,7 +76,7 @@ export function openBox({ category, label = '', types = [] }) {
         wrap.className = 'bx-item';
         wrap.title = type.name || type.id;
         const k = shown.length > 1 ? i / (shown.length - 1) - 0.5 : 0;
-        wrap.style.setProperty('--x', `${k * Math.min(440, shown.length * 92)}px`);
+        wrap.style.setProperty('--x', `${k * Math.min(400, shown.length * 86)}px`);
         wrap.style.setProperty('--y', `${-120 - (0.25 - k * k) * 120}px`);
         wrap.style.setProperty('--r', `${k * 24}deg`);
         wrap.style.animationDelay = `${250 + i * 70}ms`;

@@ -186,7 +186,7 @@ function windowView(c, t) {
 function stairs(c, env) {
   const bx = -60, by = FLOOR, tx = 440, ty = 250, n = 13;
   const run = (tx - bx) / n, rise = (by - ty) / n;
-  const under = (x) => by - ((x - bx) / (tx - bx)) * (by - ty) + 62;
+  const under = (x) => Math.min(FLOOR, by - ((x - bx) / (tx - bx)) * (by - ty) + 62); // never below the floor line
   // panelled wall under the stairs
   c.fillStyle = lin(c, 0, ty, 0, FLOOR, ['#7a4e30', '#5e3a22']);
   c.beginPath(); c.moveTo(bx, FLOOR); c.lineTo(bx, under(bx)); c.lineTo(tx, under(tx)); c.lineTo(515, under(tx)); c.lineTo(515, FLOOR); c.closePath(); c.fill();
@@ -432,7 +432,6 @@ function sofa(c, env) {
   c.fillStyle = 'rgba(240,210,120,0.6)'; for (let k = 0; k < 5; k++) { c.fillRect(x + 70 + k * 22, y - 10, 2, 120); c.fillRect(x + 50, y + 16 + k * 20, 120, 2); }
   c.restore();
   c.strokeStyle = '#a8302c'; c.lineWidth = 2; for (let fx = x + 64; fx < x + 156; fx += 5) { c.beginPath(); c.moveTo(fx, y + 90 + (fx - x - 60) * 0.04); c.lineTo(fx, y + 98 + (fx - x - 60) * 0.04); c.stroke(); }
-  if (found) { c.fillStyle = '#c8302c'; c.save(); c.translate(x + w + 72, y + 46); c.rotate(0.4); rr(c, -24, -20, 48, 40, 13); c.fill(); c.restore(); }
 }
 
 // Corner of a cardboard box peeking out from a hiding place.

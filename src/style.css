@@ -26,6 +26,7 @@ button {
 button:hover { background: rgba(255, 233, 196, 0.2); }
 button:active { transform: translateY(1px); }
 button.primary { background: linear-gradient(180deg, #d9483f, #a82e28); border-color: #f07a6f; font-weight: 600; width: 100%; padding: 10px; margin-top: 10px; }
+#side button.primary { position: sticky; bottom: 0; box-shadow: 0 -8px 14px rgba(43, 24, 16, .9); }
 button.danger { background: rgba(200, 66, 59, 0.35); }
 select { background: #3a2318; border: 1px solid var(--panel-edge); border-radius: 8px; padding: 5px 8px; width: 100%; }
 input[type=range] { width: 100%; accent-color: var(--accent); }

@@ -98,9 +98,9 @@ function blit(ctx, cell, x, y, R) {
 const BCELL = 64, BATLAS = 2048, BROW = BATLAS / BCELL, BS = 2, BOX = 32, BOY = 12;
 let batlas = null, bctx = null;
 const bodies = new Map();
-function bodyCell(style, st, r, b) {
+function bodyCell(style, st, r, b, night = false) { // night: the body with an additive copy baked on top (looks lit)
   const q = [b.rgb[0] & 0xe0 | 16, b.rgb[1] & 0xe0 | 16, b.rgb[2] & 0xe0 | 16], kq = Math.round(clamp(b.k, 0, 1.6) * 5) / 5;
-  const key = style + r + q.join(',') + ':' + kq;
+  const key = style + r + q.join(',') + ':' + kq + (night ? 'n' : '');
   let cell = bodies.get(key);
   if (cell !== undefined) return cell;
   if (!batlas) { batlas = document.createElement('canvas'); batlas.width = batlas.height = BATLAS; bctx = batlas.getContext('2d'); }
@@ -111,6 +111,7 @@ function bodyCell(style, st, r, b) {
   bctx.beginPath(); bctx.rect(x, y, BCELL, BCELL); bctx.clip();
   bctx.setTransform(BS, 0, 0, BS, x + BOX, y + BOY);
   st.body(bctx, r, { rgb: q, k: kq, h: 0 }, 0);
+  if (night) { bctx.globalCompositeOperation = 'lighter'; bctx.globalAlpha = Math.min(1, 0.5 * kq); st.body(bctx, r, { rgb: q, k: kq, h: 0 }, 0); }
   bctx.restore();
   bodies.set(key, cell);
   return cell;
@@ -144,7 +145,7 @@ const PAT = {
   strobe: (i, n, s, T) => (T % 2.4 < 1.2 ? ((T * 14) | 0) % 2 ? 0.04 : 1.5 : 0.18),
   sparkle: (i, n, s, T, h, seed) => {
     const x = T * 4 + h * 7, r = hash(seed, i, Math.floor(x));
-    return r > 0.88 ? 0.4 + 1.4 * (1 - frac(x)) ** 2 : 0.4;
+    return r > 0.88 ? 0.45 + 0.8 * (1 - frac(x)) ** 2 : 0.45; // gentle glint: big white-hot flashes read as broken shards
   },
   glow: (i, n, s, T) => 0.85 + 0.15 * Math.sin(T * 0.9),
   wave: (i, n, s, T) => 0.12 + 0.88 * (0.5 + 0.5 * Math.sin(s * 0.022 - T * 3)) ** 1.6,
@@ -189,37 +190,49 @@ function teardrop(c, r) {
 const HI = 'rgba(255,255,255,0.6)';
 
 const STYLES = {
-  mini: { gd: 1.5, halo: 3.6, rot: true, body(c, r, b) {
+  mini: { gd: 1.5, halo: 3.6, nh: 0.65, rot: true, body(c, r, b) {
     socket(c, r);
     c.fillStyle = glass(b); c.beginPath(); c.ellipse(0, r * 1.5, r * 0.62, r * 1.08, 0, 0, TAU); c.fill();
     c.fillStyle = HI; c.beginPath(); c.ellipse(-r * 0.22, r * 1.25, r * 0.14, r * 0.4, 0, 0, TAU); c.fill();
   } },
-  c9: { gd: 1.5, halo: 3, rot: true, body(c, r, b) {
+  c9: { gd: 1.5, halo: 3, nh: 1.7, rot: true, body(c, r, b) { // big transparent faceted glass cone
     socket(c, r, 0.84, 1.0);
     c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = r * 0.1; c.beginPath();
     for (const y of [-0.2, 0.1]) { c.moveTo(-r * 0.42, r * y); c.lineTo(r * 0.42, r * y); }
     c.stroke();
-    teardrop(c, r); c.fillStyle = glass(b); c.fill();
-    c.strokeStyle = 'rgba(255,255,255,0.3)'; c.lineWidth = r * 0.08; c.stroke();
-    c.fillStyle = HI; c.beginPath(); c.ellipse(-r * 0.38, r * 1.25, r * 0.15, r * 0.55, -0.3, 0, TAU); c.fill();
+    teardrop(c, r); c.fillStyle = css(mix(b.rgb, WHITE, 0.15), 0.35); c.fill(); // see-through glass
+    c.fillStyle = glass(b); c.globalAlpha = 0.6; c.fill(); c.globalAlpha = 1;
+    c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = r * 0.07; c.stroke();
+    c.strokeStyle = 'rgba(255,255,255,0.4)'; c.lineWidth = r * 0.06; c.beginPath(); // facets
+    for (const x of [-0.5, -0.17, 0.17, 0.5]) { c.moveTo(x * r * 0.75, r * 0.45); c.quadraticCurveTo(x * r * 1.5, r * 1.6, 0, r * 2.8); }
+    c.stroke();
+    c.fillStyle = css(mix(b.rgb, WHITE, 0.4 + 0.5 * Math.min(1, b.k)), 0.9); // filament glowing inside
+    c.beginPath(); c.ellipse(0, r * 1.0, r * 0.13, r * 0.38, 0, 0, TAU); c.fill();
+    c.fillStyle = HI; c.beginPath(); c.ellipse(-r * 0.42, r * 1.3, r * 0.12, r * 0.6, -0.3, 0, TAU); c.fill();
   } },
-  c7: { gd: 1.5, halo: 3.2, rot: true, body(c, r, b) { // opaque painted ceramic
-    socket(c, r, 0.9, 1.0, '#2a2a2a');
-    teardrop(c, r); c.fillStyle = glass(b, 0.45); c.fill();
-    c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = r * 0.1; c.stroke();
-    c.fillStyle = 'rgba(255,255,255,0.35)'; c.beginPath(); c.ellipse(-r * 0.3, r * 1.4, r * 0.18, r * 0.7, -0.2, 0, TAU); c.fill();
+  c7: { gd: 1.25, halo: 3.2, nh: 1.1, rot: true, body(c, r, b) { // small opaque painted ceramic "strawberry", matte
+    socket(c, r, 0.95, 0.85, '#2a2a2a');
+    c.beginPath(); c.moveTo(-r * 0.5, r * 0.35);
+    c.bezierCurveTo(-r * 1.15, r * 0.65, -r * 0.8, r * 1.9, 0, r * 2.3);
+    c.bezierCurveTo(r * 0.8, r * 1.9, r * 1.15, r * 0.65, r * 0.5, r * 0.35); c.closePath();
+    c.fillStyle = glass(b, 0.4); c.fill();
+    const g = c.createLinearGradient(-r, 0, r, 0); // soft matte shading, no specular (cached in the body atlas)
+    g.addColorStop(0, 'rgba(255,255,255,0.22)'); g.addColorStop(0.45, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(0,0,0,0.3)');
+    c.fillStyle = g; c.fill();
+    c.fillStyle = 'rgba(0,0,0,0.28)'; // painted dimples
+    for (const [x, y] of [[-0.45, 0.8], [0, 0.75], [0.45, 0.8], [-0.25, 1.25], [0.25, 1.25], [-0.5, 1.4], [0.5, 1.4], [0, 1.7], [-0.2, 2.0], [0.2, 2.0]]) { c.beginPath(); c.arc(x * r, y * r, r * 0.08, 0, TAU); c.fill(); }
   } },
-  dot: { gd: 0, halo: 5, rot: false, body(c, r, b) {
+  dot: { gd: 0, halo: 5, glowOnly: true, rot: false, body(c, r, b) {
     c.fillStyle = glass(b); c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fill();
     if (b.k > 0.5) { c.fillStyle = 'rgba(255,255,255,0.85)'; c.beginPath(); c.arc(0, 0, r * 0.45, 0, TAU); c.fill(); }
   } },
-  globe: { gd: 1.2, halo: 3.2, rot: true, body(c, r, b) {
+  globe: { gd: 1.2, halo: 3.2, nh: 1.7, rot: true, body(c, r, b) {
     socket(c, r, 0.6, 0.7);
     c.fillStyle = glass(b); c.beginPath(); c.arc(0, r * 1.2, r, 0, TAU); c.fill();
     c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = r * 0.12; c.stroke();
     c.fillStyle = 'rgba(255,255,255,0.75)'; c.beginPath(); c.arc(-r * 0.35, r * 0.85, r * 0.24, 0, TAU); c.fill();
   } },
-  star: { gd: 1.15, halo: 3.2, rot: true, body(c, r, b) {
+  star: { gd: 1.15, halo: 3.2, nh: 0.8, bloom: 1.7, rot: true, body(c, r, b) {
     socket(c, r, 0.5, 0.6);
     c.beginPath();
     for (let k = 0; k < 10; k++) {
@@ -229,7 +242,7 @@ const STYLES = {
     c.closePath(); c.fillStyle = glass(b); c.fill();
     c.strokeStyle = 'rgba(255,255,255,0.45)'; c.lineWidth = r * 0.1; c.stroke();
   } },
-  snowflake: { gd: 1.15, halo: 2.8, rot: true, body(c, r, b) {
+  snowflake: { gd: 1.15, halo: 2.8, nh: 0.8, bloom: 1.5, rot: true, body(c, r, b) {
     const y0 = r * 1.15;
     c.strokeStyle = glass(b); c.lineWidth = r * 0.24; c.lineCap = 'round'; c.beginPath();
     for (let k = 0; k < 6; k++) {
@@ -241,7 +254,7 @@ const STYLES = {
     c.stroke();
     c.fillStyle = b.k > 0.5 ? '#fff' : glass(b); c.beginPath(); c.arc(0, y0, r * 0.28, 0, TAU); c.fill();
   } },
-  candle: { live: true, gd: -2.55, halo: 3.6, rot: false, body(c, r, b, t) {
+  candle: { live: true, gd: -2.55, halo: 3.6, nh: 1.1, rot: false, body(c, r, b, t) {
     c.fillStyle = '#2b5a2b'; c.fillRect(-r * 0.55, -r * 0.15, r * 1.1, r * 0.45);
     c.fillStyle = '#f4ecd2'; c.fillRect(-r * 0.32, -r * 1.95, r * 0.64, r * 1.85);
     c.fillStyle = 'rgba(0,0,0,0.12)'; c.fillRect(r * 0.12, -r * 1.95, r * 0.2, r * 1.85);
@@ -250,7 +263,7 @@ const STYLES = {
     c.fillStyle = glass(b); c.fill();
     c.fillStyle = 'rgba(255,255,240,0.9)'; c.beginPath(); c.ellipse(0, fy + fh * 0.15, fw * 0.4, fh * 0.35, 0, 0, TAU); c.fill();
   } },
-  bubble: { live: true, gd: -2.2, halo: 3, rot: false, body(c, r, b, t) {
+  bubble: { live: true, gd: -2.2, halo: 3, nh: 0.8, rot: false, body(c, r, b, t) {
     const base = mix(b.rgb, SHADOW, 0.35);
     c.fillStyle = css(base); c.beginPath(); c.moveTo(-r * 0.75, r * 0.6); c.lineTo(-r * 0.45, -r * 0.5); c.lineTo(r * 0.45, -r * 0.5); c.lineTo(r * 0.75, r * 0.6); c.closePath(); c.fill();
     c.fillStyle = css(mix(b.rgb, WHITE, 0.15 + 0.35 * Math.min(1, b.k)), 0.9); c.fillRect(-r * 0.3, -r * 4.1, r * 0.6, r * 3.65);
@@ -262,7 +275,7 @@ const STYLES = {
     }
     c.fillStyle = css(base); c.beginPath(); c.arc(0, -r * 4.1, r * 0.3, Math.PI, 0); c.fill();
   } },
-  edison: { gd: 1.55, halo: 3, rot: true, body(c, r, b) {
+  edison: { gd: 1.55, halo: 3, nh: 1.5, rot: true, body(c, r, b) {
     socket(c, r, 0.7, 0.95, '#a8834a');
     c.strokeStyle = 'rgba(60,40,10,0.6)'; c.lineWidth = r * 0.07; c.beginPath();
     for (const y of [-0.25, -0.05, 0.15, 0.35]) { c.moveTo(-r * 0.35, r * y); c.lineTo(r * 0.35, r * y); }
@@ -274,7 +287,7 @@ const STYLES = {
     c.moveTo(-r * 0.2, r * 0.55); c.lineTo(-r * 0.32, r * 1.55); c.lineTo(-r * 0.16, r * 1.85); c.lineTo(0, r * 1.45);
     c.lineTo(r * 0.16, r * 1.85); c.lineTo(r * 0.32, r * 1.55); c.lineTo(r * 0.2, r * 0.55); c.stroke();
   } },
-  macaron: { gd: 1.05, halo: 3, rot: true, body(c, r, b) {
+  macaron: { gd: 1.05, halo: 3, nh: 1, rot: true, body(c, r, b) {
     socket(c, r, 0.4, 0.5);
     const y = r * 1.05, col = glass(b, 0.5);
     c.fillStyle = col; c.beginPath(); c.ellipse(0, y + r * 0.3, r, r * 0.42, 0, 0, TAU); c.fill();
@@ -282,20 +295,25 @@ const STYLES = {
     c.fillStyle = col; c.beginPath(); c.ellipse(0, y - r * 0.18, r, r * 0.48, 0, Math.PI, TAU); c.closePath(); c.fill();
     c.fillStyle = 'rgba(255,255,255,0.55)'; c.beginPath(); c.ellipse(-r * 0.35, y - r * 0.38, r * 0.3, r * 0.1, -0.2, 0, TAU); c.fill();
   } },
-  berry: { gd: 1.5, halo: 3.2, rot: true, body(c, r, b) { // faceted "strawberry" LED cover
-    socket(c, r, 0.7, 0.85);
-    const P = [[0, 0.35], [0.75, 0.85], [0.85, 1.55], [0.45, 2.3], [0, 2.65], [-0.45, 2.3], [-0.85, 1.55], [-0.75, 0.85]];
-    c.beginPath(); for (const [x, y] of P) c.lineTo(x * r, y * r); c.closePath();
-    c.fillStyle = glass(b); c.fill();
-    c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = r * 0.08; c.beginPath();
-    for (const [x, y] of P) { c.moveTo(0, r * 1.5); c.lineTo(x * r, y * r); }
-    c.stroke();
+  holly: { gd: 1.4, halo: 3, nh: 1, rot: true, body(c, r, b) { // holly sprig: two leaves + three berries
+    c.fillStyle = '#123d1a'; c.strokeStyle = 'rgba(120,190,110,0.5)'; c.lineWidth = r * 0.07;
+    for (const s of [-1, 1]) {
+      c.beginPath(); c.moveTo(0, r * 0.4);
+      c.quadraticCurveTo(s * r * 0.9, -r * 0.2, s * r * 1.9, r * 0.25);
+      c.quadraticCurveTo(s * r * 1.0, r * 1.1, 0, r * 0.4); c.fill();
+      c.beginPath(); c.moveTo(0, r * 0.4); c.lineTo(s * r * 1.75, r * 0.28); c.stroke();
+    }
+    const L = Math.min(1, b.k); // off berries go dark in their own hue (dark green stays green), not grey
+    c.fillStyle = L < 0.5 ? css(mix(b.rgb, [b.rgb[0] * 0.3, b.rgb[1] * 0.3, b.rgb[2] * 0.3], 0.75 * (1 - L * 2))) : glass(b, 0.5);
+    for (const [x, y] of [[-0.5, 1.2], [0.5, 1.2], [0, 1.75]]) { c.beginPath(); c.arc(x * r, y * r, r * 0.55, 0, TAU); c.fill(); }
+    c.fillStyle = 'rgba(255,255,255,0.6)';
+    for (const [x, y] of [[-0.5, 1.2], [0.5, 1.2], [0, 1.75]]) { c.beginPath(); c.arc((x - 0.18) * r, (y - 0.18) * r, r * 0.14, 0, TAU); c.fill(); }
   } },
-  pixel: { gd: 0.8, halo: 3.6, rot: false, body(c, r, b) {
+  pixel: { gd: 0.8, halo: 3.6, nh: 0.7, rot: false, body(c, r, b) {
     c.fillStyle = '#151515'; c.beginPath(); c.roundRect(-r, -r * 0.2, r * 2, r * 2, r * 0.4); c.fill();
     c.fillStyle = glass(b); c.beginPath(); c.arc(0, r * 0.8, r * 0.62, 0, TAU); c.fill();
   } },
-  lantern: { gd: 1.6, halo: 2.6, rot: true, body(c, r, b) {
+  lantern: { gd: 1.6, halo: 2.6, nh: 2, rot: true, body(c, r, b) {
     c.strokeStyle = '#3a2a1a'; c.lineWidth = r * 0.12; c.beginPath(); c.moveTo(0, 0); c.lineTo(0, r * 0.6); c.stroke();
     c.fillStyle = glass(b, 0.55); c.beginPath(); c.ellipse(0, r * 1.6, r, r * 0.95, 0, 0, TAU); c.fill();
     c.strokeStyle = 'rgba(80,30,0,0.25)'; c.lineWidth = r * 0.08; c.beginPath();
@@ -350,10 +368,25 @@ function netLayout(item, g, sp) {
   return { bulbs, wires, n: bulbs.length };
 }
 
+/** Net lights redrawn along a user path: a 3-row diamond mesh band centred on the path. */
+function netBand(item, path, sp, resample) {
+  const pts = resample(path, sp * 0.5), w = sp * 0.45, grid = [], bulbs = [], wires = [];
+  pts.forEach((p, i) => {
+    const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
+    const l = Math.hypot(q.x - o.x, q.y - o.y) || 1, nx = (o.y - q.y) / l, ny = (q.x - o.x) / l;
+    grid.push([-1, 0, 1].map((k) => ((i + k) & 1 ? null : { x: p.x + nx * w * k, y: p.y + ny * w * k, z: p.z, s: p.s })));
+  });
+  for (let i = 0; i < grid.length - 1; i++) {
+    grid[i].forEach((p, k) => { if (p) for (const q of [grid[i + 1][k - 1], grid[i + 1][k + 1]]) if (q) wires.push([p, q]); });
+  }
+  grid.flat().filter(Boolean).forEach((p, i) => bulbs.push({ ...p, i, h: hash(item.id, i), a: 0 }));
+  return { bulbs, wires, n: bulbs.length };
+}
+
 function layout(type, item, path, g, resample, T) {
   const o = item.opts, sp = Math.max(4, +o.spacing || type.opts.spacing), id = item.id | 0;
   let L;
-  if (type.layout === 'net') L = netLayout(item, g, sp);
+  if (type.layout === 'net') L = item.mode === 'path' && path.length > 1 ? netBand(item, path, sp, resample) : netLayout(item, g, sp);
   else {
     const bulbs = [], wires = [path], pts = path.length > 1 ? resample(path, sp) : [];
     const mult = type.layout === 'drop' ? 6 : type.layout === 'cluster' ? 4 : 1;
@@ -425,14 +458,29 @@ function render(ctx, type, L, pass, dark, t, isIcon = false) {
     if (dark < 0.01) return;
     ctx.globalCompositeOperation = 'lighter';
     // Light spill on the foliage: big soft sprites are fill-rate heavy, so only ~30 per strand, grown to overlap.
-    const stride = isIcon ? 1e9 : Math.max(1, Math.ceil(L.bulbs.length / 30)), RS = Math.max(R * 3.4, Math.min(90, stride * L.sp * 0.8));
+    const stride = Math.max(1, Math.ceil(L.bulbs.length / 30)), RS = Math.max(R * 3.4, Math.min(90, stride * L.sp * 0.8));
     const spillA = Math.min(0.35, (0.07 * R * 3.4 * stride) / RS) * (type.style === 'rope' ? 0.5 : 1);
+    const bodied = st && !st.glowOnly, lit = [];
     L.bulbs.forEach((b, idx) => {
       const w = (b.z < 0 ? 0.3 : 1) * dark, k = Math.min(b.k, 2) * w;
       if (k < 0.02) return;
-      if (idx % stride === 0 && b.z >= 0) { ctx.globalAlpha = Math.min(1, spillA * k); blit(ctx, sprite('halo', b.rgb), b.gx, b.gy, RS); }
-      ctx.globalAlpha = Math.min(1, 0.95 * k); blit(ctx, sprite('glow', b.rgb), b.gx, b.gy, R * 1.35);
+      if (!isIcon && idx % stride === 0 && b.z >= 0) { ctx.globalAlpha = Math.min(1, spillA * k); blit(ctx, sprite('halo', b.rgb), b.gx, b.gy, RS); }
+      if (bodied && b.z >= 0) { // style-sized soft halo; the lit body is drawn on top below
+        ctx.globalAlpha = Math.min(1, 0.85 * k); blit(ctx, sprite('glow', b.rgb), b.gx, b.gy, R * (st.nh ?? 1));
+        lit.push(b);
+      } else { ctx.globalAlpha = Math.min(1, 0.95 * k); blit(ctx, sprite('glow', b.rgb), b.gx, b.gy, R * 1.35); }
     });
+    if (lit.length) { // keep each type recognisable at night: lit body over the dark overlay, then an additive bloom
+      const M = ctx.getTransform();
+      ctx.globalCompositeOperation = 'source-over';
+      for (const b of lit) { ctx.globalAlpha = dark * clamp(b.k, 0, 1); drawBody(ctx, M, type, st, b, 1, t, true); }
+      if (st.bloom) { // static bodies have the additive copy baked in; shaped glows (stars, flakes) get a scaled-up additive pass
+        ctx.globalCompositeOperation = 'lighter';
+        for (const b of lit) { ctx.globalAlpha = Math.min(1, 0.5 * b.k * dark); drawBody(ctx, M, type, st, b, st.bloom ?? 1, t); }
+      }
+      ctx.setTransform(M);
+    }
+    ctx.globalAlpha = 1;
     return;
   }
   const back = pass === 'back';
@@ -449,18 +497,20 @@ function render(ctx, type, L, pass, dark, t, isIcon = false) {
   }
   ctx.globalAlpha = back ? 0.45 : 1;
   const sc = back ? 0.82 : 1, M = ctx.getTransform();
-  for (const b of L.bulbs) {
-    if ((b.z < 0) !== back) continue;
-    // setTransform from the base matrix is much cheaper than save/translate/rotate/restore per bulb
-    const a = st.rot ? b.a : 0, cs = Math.cos(a) * sc, sn = Math.sin(a) * sc;
-    ctx.setTransform(M.a * cs + M.c * sn, M.b * cs + M.d * sn, M.c * cs - M.a * sn, M.d * cs - M.b * sn, M.a * b.x + M.c * b.y + M.e, M.b * b.x + M.d * b.y + M.f);
-    if (st.live) st.body(ctx, r, b, t);
-    else { const cell = bodyCell(type.style, st, r, b); ctx.drawImage(batlas, (cell % BROW) * BCELL, Math.floor(cell / BROW) * BCELL, BCELL, BCELL, -BOX / BS, -BOY / BS, BCELL / BS, BCELL / BS); }
-  }
+  for (const b of L.bulbs) if ((b.z < 0) === back) drawBody(ctx, M, type, st, b, sc, t);
   ctx.setTransform(M);
   ctx.globalAlpha = 1;
   ctx.lineCap = ctx.lineJoin = 'butt';
   ctx.lineJoin = 'miter';
+}
+
+/** One bulb body, scaled by sc about its glow centre. setTransform from the base matrix M is much cheaper than save/translate/rotate/restore. */
+function drawBody(ctx, M, type, st, b, sc, t, night = false) { // b.cell: bulbs are rebuilt every frame, so it is shared by the passes
+  const r = type.r, a = st.rot ? b.a : 0, cs = Math.cos(a) * sc, sn = Math.sin(a) * sc, d = st.gd * r * (1 - sc);
+  const x = b.x - Math.sin(a) * d, y = b.y + Math.cos(a) * d;
+  ctx.setTransform(M.a * cs + M.c * sn, M.b * cs + M.d * sn, M.c * cs - M.a * sn, M.d * cs - M.b * sn, M.a * x + M.c * y + M.e, M.b * x + M.d * y + M.f);
+  if (st.live) st.body(ctx, r, b, t);
+  else { const cell = night ? (b.ncell ??= bodyCell(type.style, st, r, b, true)) : (b.cell ??= bodyCell(type.style, st, r, b)); ctx.drawImage(batlas, (cell % BROW) * BCELL, Math.floor(cell / BROW) * BCELL, BCELL, BCELL, -BOX / BS, -BOY / BS, BCELL / BS, BCELL / BS); }
 }
 
 const cache = new WeakMap(); // item -> { t, L } so the three passes share one layout per frame
@@ -531,14 +581,14 @@ export const LIGHTS = [
   light({ id: 'icicle', name: 'Icicle Drops', style: 'dot', layout: 'drop', r: 2.3, halo: 3.2, spacing: 22, turns: 5, pattern: 'wave', colors: ['#e7f5ff'], pick: 1, wire: WHITEW, wireW: 0.9, iconK: 1.9, iconN: 7, iconDy: -16 }),
   light({ id: 'net', name: 'Net Lights', style: 'dot', layout: 'net', r: 2.4, spacing: 30, from: 0.12, to: 0.95, pattern: 'fill', colors: ['#ffd27a'], pick: 1, wire: GREEN, wireW: 0.8, iconK: 1.5 }),
   light({ id: 'globe', name: 'Globe Lights', style: 'globe', r: 5.5, spacing: 34, pattern: 'twinkle', colors: ['#ff6b6b', '#ffd43b', '#69db7c', '#4dabf7', '#da77f2'], wire: WHITEW, iconK: 2 }),
-  light({ id: 'stars', name: 'Star Bulbs', style: 'star', r: 6, spacing: 34, pattern: 'sparkle', colors: ['#ffd43b', '#ff6b6b', '#74c0fc'], iconK: 2 }),
+  light({ id: 'stars', name: 'Star Bulbs', style: 'star', r: 6, spacing: 34, pattern: 'twinkle', colors: ['#ffd43b', '#ff6b6b', '#74c0fc'], iconK: 2 }),
   light({ id: 'snowflakes', name: 'Snowflake Lights', style: 'snowflake', r: 7, spacing: 40, pattern: 'glow', colors: ['#a5d8ff'], pick: 1, wire: WHITEW, iconK: 1.7, iconN: 5 }),
   light({ id: 'candles', name: 'Candle Clips', style: 'candle', r: 5, spacing: 42, turns: 4.5, pattern: 'flicker', colors: ['#ffa53a'], pick: 1, iconK: 1.9, iconN: 5, iconDy: 12 }),
   light({ id: 'rope', name: 'LED Rope Light', style: 'rope', r: 4.5, spacing: 9, turns: 5, pattern: 'wave', colors: ['#ff3355'], pick: 1, iconK: 2.2 }),
   light({ id: 'bubble', name: 'Vintage Bubble Lights', style: 'bubble', r: 5, spacing: 44, turns: 4.5, pattern: 'steady', colors: ['#ff6b6b', '#ffd43b', '#51cf66', '#4dabf7', '#f783ac'], iconK: 1.9, iconN: 5, iconDy: 14 }),
-  light({ id: 'edison', name: 'Edison Filament', style: 'edison', r: 7.5, spacing: 46, turns: 4.5, pattern: 'breathe', colors: ['#ffa94d'], pick: 1, wire: BLACK, iconK: 1.55, iconN: 5 }),
+  light({ id: 'edison', name: 'Edison Filament', style: 'edison', r: 7.5, spacing: 46, turns: 4.5, pattern: 'steady', colors: ['#ffa94d'], pick: 1, wire: BLACK, iconK: 1.55, iconN: 5 }),
   light({ id: 'macaron', name: 'Pastel Macarons', style: 'macaron', r: 6, spacing: 32, pattern: 'twinkle', colors: ['#ffb3d1', '#a8f0dc', '#fff0a0', '#cdb8ff', '#ffcf9e'], wire: WHITEW, iconK: 2 }),
-  light({ id: 'red-green', name: 'Red & Green Berries', style: 'berry', r: 5, spacing: 26, pattern: 'alternate', colors: ['#e03131', '#2f9e44'], pick: 2, iconK: 2.2 }),
+  light({ id: 'red-green', name: 'Red & Green Berries', style: 'holly', r: 5, spacing: 28, pattern: 'alternate', colors: ['#e03131', '#2f9e44'], pick: 2, iconK: 2.2 }),
   light({ id: 'pixel', name: 'Rainbow Pixels', style: 'pixel', r: 3.8, spacing: 18, pattern: 'rainbow', colors: ['#ff4040', '#40ff80', '#4080ff'], wire: BLACK, iconK: 2.3, iconN: 8 }),
   light({ id: 'firefly', name: 'Firefly Clusters', style: 'dot', layout: 'cluster', r: 1.6, spacing: 30, turns: 6, pattern: 'twinkle', colors: ['#d4f56b'], pick: 1, wire: GOLD, wireW: 0.7, iconK: 2.5, iconN: 5 }),
   light({ id: 'lanterns', name: 'Paper Lanterns', style: 'lantern', r: 7.5, spacing: 50, turns: 4, pattern: 'breathe', colors: ['#ff8787', '#ffd43b', '#ffa94d', '#f783ac'], iconK: 1.55, iconN: 5, iconDy: -6 }),

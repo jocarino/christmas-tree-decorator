@@ -66,22 +66,38 @@ test('catalogue: 20 baubles and 20 lights, every decoration renders', async ({ p
   const errors = trackErrors(page);
   const report = await page.evaluate(() => {
     const { catalog } = __game;
-    const env = {
-      t: 1.3, dt: 0.016, dark: 1, tree: __game.state.tree, geom: __game.getGeom(), selected: null,
-      getImage: () => null, strandPath: null, resample: null, phase: 'decorate',
+    const geom = __game.getGeom();
+    const painted = (ctx, w, h) => {
+      const px = ctx.getImageData(0, 0, w, h).data;
+      let n = 0;
+      for (let i = 3; i < px.length; i += 4) if (px[i] > 20) n++;
+      return n;
     };
-    const out = { counts: {}, blank: [] };
+    const out = { counts: {}, blankIcon: [], blankDraw: [] };
     for (const t of catalog.all) {
       out.counts[t.category] = (out.counts[t.category] || 0) + 1;
+      // tray icon
       const c = document.createElement('canvas');
       c.width = c.height = 128;
       const ctx = c.getContext('2d');
       ctx.translate(64, 64);
       t.icon(ctx, 104, 1.3);
-      const px = ctx.getImageData(0, 0, 128, 128).data;
-      let painted = 0;
-      for (let i = 3; i < px.length; i += 4) if (px[i] > 20) painted++;
-      if (painted < 150) out.blank.push(t.category + '/' + t.id);
+      if (painted(ctx, 128, 128) < 150) out.blankIcon.push(t.category + '/' + t.id);
+      // the real in-scene draw(), every pass, onto a scene-sized canvas
+      const item = { id: 999, cat: t.category, type: t.id, kind: t.kind || 'point', anchor: t.anchor || 'tree', rot: 0, scale: 1,
+        size: t.size || 26, opts: structuredClone(t.opts || {}), mode: 'spiral', points: [] };
+      const sc = document.createElement('canvas');
+      sc.width = 1600; sc.height = 1000;
+      const sctx = sc.getContext('2d');
+      for (const pass of ['back', 'front', ...(t.glow ? ['glow'] : [])]) {
+        const env = { t: 1.3, dt: 0.016, dark: 1, tree: __game.state.tree, geom, pass, selected: null, phase: 'decorate',
+          getImage: __game.getImage, strandPath: __game.strandPath, resample: __game.resample };
+        sctx.save();
+        if (item.kind !== 'strand') { sctx.translate(800, 500); }
+        t.draw(sctx, item, env);
+        sctx.restore();
+      }
+      if (painted(sctx, 1600, 1000) < 150) out.blankDraw.push(t.category + '/' + t.id);
     }
     out.ids = { baubles: catalog.inCategory('baubles').map((t) => t.id), lights: catalog.inCategory('lights').map((t) => t.id) };
     return out;
@@ -93,14 +109,21 @@ test('catalogue: 20 baubles and 20 lights, every decoration renders', async ({ p
   expect(report.counts.ornaments).toBeGreaterThanOrEqual(10);
   expect(report.counts.toppers).toBeGreaterThanOrEqual(5);
   expect(report.counts.extras).toBeGreaterThanOrEqual(10);
-  expect(report.blank).toEqual([]);
+  expect(report.blankIcon).toEqual([]);
+  expect(report.blankDraw).toEqual([]);
   expect(errors).toEqual([]);
 });
 
 test('every bauble and light type can be placed from the tray and draws on the tree', async ({ page }) => {
   const errors = trackErrors(page);
   await unlockAllViaHunt(page);
+  await page.getByTestId('night').click();
   await settle(page);
+  const clip = await page.evaluate(() => {
+    const g = __game.getGeom(), a = __game.toClient(g.cx - g.width / 2, g.topY), b = __game.toClient(g.cx + g.width / 2, g.baseY);
+    return { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y };
+  });
+  const bare = await page.screenshot({ clip });
   for (const cat of ['baubles', 'lights']) {
     await page.locator(`.tray-tab[data-cat=${cat}]`).click();
     const thumbs = page.locator(`[data-testid=tray-item][data-cat=${cat}]`);
@@ -111,11 +134,14 @@ test('every bauble and light type can be placed from the tray and draws on the t
       expect(await page.evaluate(() => __game.state.items.length)).toBe(before + 1);
     }
   }
-  // the scene really changed: compare pixels of a tree region with lights on vs. all removed
-  await page.getByTestId('night').click();
-  await page.waitForTimeout(1200);
-  await page.screenshot({ path: 'test-results/all-baubles-and-lights-night.png' });
   expect(await page.evaluate(() => __game.state.items.filter((i) => i.cat === 'lights').length)).toBe(20);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: 'test-results/all-baubles-and-lights-night.png' });
+  // the decorations really draw: the tree region differs a lot from the bare tree in the same pose
+  const decorated = await page.screenshot({ clip });
+  expect(decorated.equals(bare)).toBe(false);
+  expect(Math.abs(decorated.length - bare.length) / bare.length).toBeGreaterThan(0.02);
   expect(errors).toEqual([]);
 });
 

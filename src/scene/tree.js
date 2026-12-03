@@ -8,17 +8,19 @@ export const TREE_TYPES = [
   { id: 'spruce', name: 'Blue Spruce', defaults: { color: '#3f6f72', snow: 0.15 },
     p: { ...FIR, tiers: 11, needle: 8.5, step: 2.2, angle: 1.05, droop: 0.12, arch: 3, branches: 24, overlap: 0.3, prof: 1.05, upturn: 1, tierPow: 0.9 } },
   { id: 'pine', name: 'Pine', defaults: { color: '#3b6b35', snow: 0 },
-    p: { ...FIR, style: 'pine', tiers: 5, needle: 22, step: 7, angle: 1.15, droop: 0.25, arch: 14, branches: 14, overlap: 0.18, prof: 0.75, tierPow: 0.85 } },
+    p: { ...FIR, style: 'pine', tiers: 7, needle: 22, step: 6, angle: 1.15, droop: 0.25, arch: 14, branches: 22, overlap: 0.35, prof: 0.75, tierPow: 0.85 } },
   { id: 'flocked', name: 'Snowy Flocked', defaults: { color: '#2d5e3e', snow: 0.85 }, p: { ...FIR, branches: 28 } },
-  { id: 'white', name: 'White', defaults: { color: '#eef1ec', snow: 0 }, p: { ...FIR, needle: 9, angle: 0.85 } },
+  { id: 'white', name: 'White', defaults: { color: '#eef1ec', snow: 0 },
+    p: { ...FIR, needle: 9, angle: 0.85, levels: [-0.42, -0.32, -0.23, -0.15, -0.08, -0.02, 0.04, 0.1], shadow: [150, 160, 175], mass: [0.25, 0.45] } },
   { id: 'tinsel', name: 'Silver Tinsel', defaults: { color: '#c3ccd6', snow: 0 },
-    p: { ...FIR, style: 'tinsel', tiers: 8, needle: 15, step: 3, angle: 0.5, droop: 0.75, arch: 4, branches: 28, overlap: 0.4 } },
+    p: { ...FIR, style: 'tinsel', tiers: 8, needle: 15, step: 3, angle: 0.5, droop: 0.75, arch: 4, branches: 28, overlap: 0.4,
+      light: [236, 246, 255], shadow: [22, 34, 58], levels: [-0.92, -0.72, -0.5, -0.25, 0.05, 0.4, 0.75, 1], glints: 0.07, glintColor: '#f2f8ff', metalBias: 0.58 } },
   { id: 'gold', name: 'Gold Tinsel', defaults: { color: '#d4a93a', snow: 0 },
     p: { ...FIR, style: 'tinsel', tiers: 8, needle: 15, step: 3, angle: 0.5, droop: 0.75, arch: 4, branches: 28, overlap: 0.4 } },
   { id: 'candy', name: 'Pink Candy', defaults: { color: '#ec8fbf', snow: 0 },
     p: { ...FIR, style: 'puff', tiers: 6, branches: 10, overlap: 0.25, prof: 1 } },
   { id: 'gothic', name: 'Black Gothic', defaults: { color: '#26222e', snow: 0 },
-    p: { ...FIR, tiers: 9, needle: 9, step: 3.4, angle: 1.35, droop: -0.15, arch: 16, branches: 24, overlap: 0.35, upturn: 2.2, light: [190, 150, 255] } },
+    p: { ...FIR, tiers: 9, needle: 9, step: 3.4, angle: 1.35, droop: -0.15, arch: 16, branches: 24, overlap: 0.35, upturn: 2.2, light: [190, 150, 255], rim: 'rgba(205,180,255,0.45)' } },
   { id: 'rainbow', name: 'Rainbow', defaults: { color: '#d8443c', snow: 0 }, p: { ...FIR, tiers: 7, rainbow: true } },
 ];
 export const POTS = [
@@ -63,8 +65,8 @@ function hueRotate([r, g, b], deg) {
   return [y + 0.956 * i2 + 0.621 * q2, y - 0.272 * i2 - 0.647 * q2, y - 1.106 * i2 + 1.703 * q2].map((v) => clamp(v, 0, 255));
 }
 const LEVELS = [-0.72, -0.52, -0.34, -0.17, 0, 0.16, 0.32, 0.5];
-function palette(base, light = [255, 246, 214], levels = LEVELS) {
-  const dark = mix(base, [6, 14, 18], 0.85);
+function palette(base, light = [255, 246, 214], levels = LEVELS, shadow = [6, 14, 18]) {
+  const dark = mix(base, shadow, 0.85);
   return levels.map((k) => css(k < 0 ? mix(base, dark, -k) : mix(base, light, k)));
 }
 const bucketOf = (s, n) => Math.round(clamp((s + 0.72) / 1.22) * (n - 1));
@@ -117,14 +119,15 @@ function foliage(c, tree, g, T, sparkles) {
   const dens = clamp(tree.density), snow = clamp(tree.snow), H = g.height, cx = g.cx, W2 = g.width / 2;
   const base = rgbOf(tree.color);
   const metal = T.style === 'tinsel';
-  const levels = metal ? [-0.8, -0.55, -0.3, -0.08, 0.15, 0.4, 0.65, 0.92] : LEVELS;
+  const levels = T.levels || (metal ? [-0.8, -0.55, -0.3, -0.08, 0.15, 0.4, 0.65, 0.92] : LEVELS);
+  const shadow = T.shadow || [6, 14, 18];
   const n = T.tiers;
   const bounds = Array.from({ length: n + 1 }, (_, i) => Math.pow(i / n, T.tierPow ?? 0.8));
   const blobs = [];
 
   for (let i = n - 1; i >= 0; i--) {
     const tierBase = T.rainbow ? hueRotate(base, (i / n) * 330) : base;
-    const pal = palette(tierBase, T.light ? mix(T.light, [255, 255, 255], 0.2) : undefined, levels);
+    const pal = palette(tierBase, T.light ? mix(T.light, [255, 255, 255], 0.2) : undefined, levels, shadow);
     const vBot = bounds[i + 1], vTop = Math.max(0, bounds[i] - (bounds[i + 1] - bounds[i]) * T.overlap);
     const yF = g.topY + vBot * H, yA = g.topY + vTop * H, hw = g.halfWidthAt(vBot), dip = hw * 0.16;
     const sizeK = Math.sqrt(hw / W2);
@@ -133,11 +136,12 @@ function foliage(c, tree, g, T, sparkles) {
     // Inner shadow mass: fills gaps with deep shade rather than wallpaper (smaller + fainter when sparse).
     // Bottom edge is jagged like hanging frond tips so it never reads as a flat plate.
     const massK = T.style === 'puff' ? 0.8 : 0.5 + 0.42 * dens;
-    const alpha = T.style === 'puff' ? 1 : T.style === 'pine' ? 0.2 + 0.6 * dens : 0.3 + 0.7 * dens;
+    // Pine backing is opaque so its open tiers still give baubles something solid to sit on.
+    const alpha = T.style === 'puff' ? 1 : T.style === 'pine' ? 0.9 + 0.1 * dens : 0.3 + 0.7 * dens;
     const mg = c.createLinearGradient(cx - hw, yA, cx + hw, yF);
-    const puff = T.style === 'puff';
-    mg.addColorStop(0, css(mix(tierBase, [6, 14, 18], puff ? 0.18 : 0.5), alpha));
-    mg.addColorStop(1, css(mix(tierBase, [6, 14, 18], puff ? 0.4 : 0.82), alpha));
+    const puff = T.style === 'puff', mk = T.mass || (puff ? [0.18, 0.4] : T.style === 'pine' ? [0.62, 0.88] : [0.5, 0.82]);
+    mg.addColorStop(0, css(mix(tierBase, shadow, mk[0]), alpha));
+    mg.addColorStop(1, css(mix(tierBase, shadow, mk[1]), alpha));
     c.fillStyle = mg;
     c.beginPath();
     c.moveTo(cx, yA);
@@ -160,7 +164,7 @@ function foliage(c, tree, g, T, sparkles) {
       br.push({ th, z: Math.cos(th), s: Math.sin(th), r: inner ? 0.45 + rnd() * 0.35 : 0.88 + rnd() * 0.16, j: rnd() });
     }
     br.sort((a, b) => a.z - b.z);
-    const buckets = levels.map(() => []);
+    const buckets = levels.map(() => []), rim = [];
     let group = -1;
     for (const B of br) {
       if (B.z < -0.75 && dens > 0.3) continue; // fully hidden behind the front branches
@@ -199,9 +203,11 @@ function foliage(c, tree, g, T, sparkles) {
             const L = T.needle * (0.7 + 0.6 * rnd()) * (1 - 0.25 * t) * (0.7 + 0.3 * sizeK);
             let ex = Math.cos(a), ey = Math.sin(a) + T.droop;
             const m = Math.hypot(ex, ey); ex /= m; ey /= m;
-            const sh = metal ? sb * 0.5 + (rnd() - 0.45) * 1.3 : sb + 0.4 * t * t + (rnd() - 0.5) * 0.32;
+            const sh = metal ? sb * 0.5 + (rnd() - (T.metalBias ?? 0.45)) * 1.3 : sb + 0.4 * t * t + (rnd() - 0.5) * 0.32;
             buckets[bucketOf(sh, levels.length)].push(px, py, px + ex * L, py + ey * L);
-            if (metal && B.z > 0 && rnd() < 0.02) sparkles.push([px + ex * L, py + ey * L, rnd() * 6.28, 0.6 + rnd()]);
+            if (metal && B.z > 0 && rnd() < (T.glints ?? 0.02)) sparkles.push([px + ex * L, py + ey * L, rnd() * 6.28, 0.6 + rnd()]);
+            // rim light: upper needle tips catch a faint highlight so dark baubles stay readable
+            if (T.rim && B.z > -0.3 && ey < 0.35 && rnd() < 0.4) rim.push(px + ex * L * 0.45, py + ey * L * 0.45 - 0.6, px + ex * L, py + ey * L - 0.6);
           }
         }
         if (snow > 0 && B.z > -0.4 && t > 0.15 && rnd() < snow * (T.style === 'pine' ? 0.35 : 0.55)) {
@@ -211,6 +217,7 @@ function foliage(c, tree, g, T, sparkles) {
       }
     }
     strokeBuckets(c, buckets, pal, metal ? 1.1 : T.style === 'pine' ? 1.3 : 1.9);
+    if (rim.length) strokeBuckets(c, [rim], [T.rim], 1);
     // Snow resting on the tier's front rim.
     if (snow > 0.2) for (let k = 0; k < 12 * snow * (0.4 + sizeK); k++) {
       const th = (rnd() - 0.5) * Math.PI * 0.9;
@@ -378,7 +385,7 @@ function render(tree, RES) {
   drawPot(c, tree, g);
   const sparkles = [];
   foliage(c, tree, g, T, sparkles);
-  Object.assign(cache, { canvas: cv, x: x0, y: y0, res: RES, sparkles });
+  Object.assign(cache, { canvas: cv, x: x0, y: y0, res: RES, sparkles, glintColor: T.glintColor || '#fffbe8' });
 }
 
 export function drawTree(ctx, tree, env = {}) {
@@ -395,7 +402,7 @@ export function drawTree(ctx, tree, env = {}) {
     const t = env.t || 0;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = '#fffbe8';
+    ctx.fillStyle = cache.glintColor;
     for (const [x, y, ph, sp] of cache.sparkles) {
       const a = Math.pow(Math.max(0, Math.sin(t * 2.2 * sp + ph)), 6);
       if (a < 0.03) continue;

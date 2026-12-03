@@ -357,7 +357,7 @@ function drawOrnament(ctx, shape, size, o, env) {
 
 export const ORNAMENTS = SHAPES.map((s) => ({
   id: s.id, name: s.name, category: 'ornaments', kind: 'point', anchor: 'tree', snap: null,
-  unique: false, layer: 'normal', glow: false, size: 30,
+  unique: false, layer: 'normal', glow: false, size: 24,
   opts: { image: null, fit: 'cover', zoom: 1, offsetX: 0, offsetY: 0, fill: s.fill, frame: s.frame, border: s.border, finish: s.finish, text: '' },
   options: OPTIONS,
   icon(ctx, size, t) {

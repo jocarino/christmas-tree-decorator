@@ -106,6 +106,56 @@ export function snowflakeArm(ctx, s, w) {
   }
 }
 
+// 26-point Moravian star: pyramids on the 18 square + 8 triangular faces of a rhombicuboctahedron,
+// rotated slowly in 3D, back faces culled, flat-shaded and lit from within.
+const MOR_DIRS = (() => {
+  const d = [];
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+    const n = Math.abs(x) + Math.abs(y) + Math.abs(z);
+    if (n) { const m = Math.hypot(x, y, z); d.push({ v: [x / m, y / m, z / m], sides: n === 3 ? 3 : 4 }); }
+  }
+  return d;
+})();
+const MOR_LIGHT = (() => { const l = [-0.45, -0.65, 0.62], m = Math.hypot(...l); return l.map((v) => v / m); })();
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => { const m = Math.hypot(...a) || 1; return a.map((v) => v / m); };
+function moravian(ctx, r, color, t) {
+  const yaw = 0.35 + t * 0.18, pitch = 0.32, cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const rot = ([x, y, z]) => { const x1 = x * cy + z * sy, z1 = -x * sy + z * cy; return [x1, y * cp - z1 * sp, y * sp + z1 * cp]; };
+  const core = r * 0.17, spikes = [];
+  for (const { v, sides } of MOR_DIRS) {
+    const d = rot(v), len = r * (sides === 3 ? 0.5 : 0.62), bw = r * (sides === 3 ? 0.11 : 0.135);
+    const u = norm(cross(d, Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), w = cross(d, u);
+    const base = [];
+    for (let k = 0; k < sides; k++) { const a = (k / sides) * TAU + 0.4; base.push(d.map((dv, i) => dv * core + (u[i] * Math.cos(a) + w[i] * Math.sin(a)) * bw)); }
+    spikes.push({ tip: d.map((dv) => dv * len), base, z: d[2] });
+  }
+  spikes.sort((a, b) => a.z - b.z);
+  // the faceted core shows between the spikes
+  const cg = ctx.createRadialGradient(-core * 0.3, -core * 0.3, 0, 0, 0, core * 1.2);
+  cg.addColorStop(0, shade(color, 0.3)); cg.addColorStop(1, shade(color, -0.35));
+  ctx.fillStyle = cg; circle(ctx, 0, 0, core * 1.05); ctx.fill();
+  ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(0.4, r * 0.008); ctx.strokeStyle = shade(color, -0.55, 0.45);
+  for (const S of spikes) {
+    const T = S.tip;
+    for (let k = 0; k < S.base.length; k++) {
+      const A = S.base[k], B = S.base[(k + 1) % S.base.length];
+      let n = norm(cross(A.map((v, i) => v - T[i]), B.map((v, i) => v - T[i])));
+      if (n[0] * T[0] + n[1] * T[1] + n[2] * T[2] < 0) n = n.map((v) => -v);
+      if (n[2] < -0.02) continue; // back face
+      const lit = Math.max(0, n[0] * MOR_LIGHT[0] + n[1] * MOR_LIGHT[1] + n[2] * MOR_LIGHT[2]);
+      ctx.fillStyle = shade(mix(color, '#ff9f3a', 0.15 * (1 - lit)), -0.55 + 0.8 * lit); // shadowed facets glow warmer
+      ctx.beginPath(); ctx.moveTo(T[0], T[1]); ctx.lineTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  }
+  // inner glow: the lamp inside lights the spike roots through the paper
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.34);
+  g.addColorStop(0, 'rgba(255,214,140,0.55)'); g.addColorStop(0.5, 'rgba(255,190,100,0.18)'); g.addColorStop(1, 'rgba(255,180,90,0)');
+  ctx.fillStyle = g; circle(ctx, 0, 0, r * 0.34); ctx.fill();
+  ctx.restore();
+}
+
 export const TOPPERS = [
   starTopper('star5', 'Golden Star', 5, 0.45, '#f0c33c'),
   starTopper('star8', 'Silver 8-Point Star', 8, 0.5, '#d7dce6'),
@@ -230,26 +280,9 @@ export const TOPPERS = [
       },
     }),
 
-  topper('moravian', 'Moravian Star', { color: '#f4f0e4', glowAmt: 1 }, [col(), glowOpt],
-    (ctx, r, o) => {
-      socket(ctx, r);
-      ctx.save(); ctx.translate(0, -r * 0.62);
-      const spike = (a, len, w, k) => {
-        ctx.save(); ctx.rotate(a);
-        ctx.fillStyle = shade(o.color, -0.25 * k); ctx.beginPath(); ctx.moveTo(-w, 0); ctx.lineTo(0, -len); ctx.lineTo(0, 0); ctx.fill();
-        ctx.fillStyle = shade(o.color, 0.1 - 0.45 * k); ctx.beginPath(); ctx.moveTo(w, 0); ctx.lineTo(0, -len); ctx.lineTo(0, 0); ctx.fill();
-        ctx.strokeStyle = shade(o.color, -0.5, 0.4); ctx.lineWidth = Math.max(0.4, r * 0.01); ctx.beginPath(); ctx.moveTo(-w, 0); ctx.lineTo(0, -len); ctx.lineTo(w, 0); ctx.stroke();
-        ctx.restore();
-      };
-      for (let i = 0; i < 12; i++) spike((i + 0.5) * TAU / 12, r * 0.45, r * 0.09, 1);  // back ring, foreshortened
-      for (let i = 0; i < 8; i++) spike(i * TAU / 8, r * 0.62, r * 0.12, 0.3);          // main ring
-      for (let i = 0; i < 5; i++) spike(i * TAU / 5 + 0.3, r * 0.3, r * 0.1, 0);        // front spikes pointing at viewer
-      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.16);
-      g.addColorStop(0, 'rgba(255,250,220,0.9)'); g.addColorStop(1, 'rgba(255,240,200,0)');
-      ctx.fillStyle = g; circle(ctx, 0, 0, r * 0.16); ctx.fill();
-      ctx.restore();
-    },
-    { glow: (ctx, r, o, env) => halo(ctx, 0, -r * 0.62, r * 1.6, '#ffe9b0', env.dark * (o.glowAmt ?? 1)) }),
+  topper('moravian', 'Moravian Star', { color: '#f6e7c4', glowAmt: 1 }, [col(), glowOpt],
+    (ctx, r, o, t) => { socket(ctx, r); ctx.save(); ctx.translate(0, -r * 0.62); moravian(ctx, r, o.color, t); ctx.restore(); },
+    { glow: (ctx, r, o, env) => halo(ctx, 0, -r * 0.62, r * 1.6, '#ffe2a0', env.dark * (o.glowAmt ?? 1)) }),
 
   topper('finial', 'Glass Finial Spire', { color: '#b8172d', color2: '#e3bd5a' }, [col('color', 'Glass'), col('color2', 'Trim')],
     (ctx, r, o) => {
