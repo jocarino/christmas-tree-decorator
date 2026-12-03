@@ -323,8 +323,10 @@ test('full game flow driven by the mouse', async ({ page }) => {
   await page.waitForTimeout(1500);
   await page.screenshot({ path: 'test-results/flow-4-night.png' });
   const download = page.waitForEvent('download');
-  await page.getByTestId('screenshot').click();
+  await page.getByTestId('screenshot').click(); // opens the group-photo strip
+  await page.getByTestId('shutter').click();
   expect((await download).suggestedFilename()).toMatch(/\.png$/);
+  await page.getByRole('button', { name: 'Close photo mode' }).click();
   await page.getByRole('button', { name: 'Save' }).click();
   const saved = (await s(page)).items.length;
   await page.reload();
@@ -332,6 +334,64 @@ test('full game flow driven by the mouse', async ({ page }) => {
   expect((await s(page)).items.length).toBe(saved);
   expect((await s(page)).dark).toBe(true);
 
+  expect(errors).toEqual([]);
+});
+
+test('group photo: up to 4 faces stand by the tree and switch group poses together', async ({ page }) => {
+  const errors = trackErrors(page);
+  const people = () => page.evaluate(() => __game.peopleCount());
+  await page.getByTestId('screenshot').click();
+  await expect(page.locator('#photo')).toBeVisible();
+  await expect(page.locator('#side')).toBeHidden();
+  for (let i = 0; i < 4; i++) {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByTestId('face-' + i).click();
+    await (await chooser).setFiles(IMAGE);
+    // the crop editor opens on upload: drag the photo and zoom, then Done
+    const crop = page.getByTestId('face-crop');
+    await expect(crop).toBeVisible();
+    if (i === 0) {
+      const b = await crop.boundingBox();
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down();
+      await page.mouse.move(b.x + b.width / 2 + 40, b.y + b.height / 2 + 30, { steps: 5 }); await page.mouse.up();
+      await page.getByTestId('face-zoom').fill('2.5');
+    }
+    await page.getByTestId('face-done').click();
+    await expect(crop).toBeHidden();
+    await expect(page.getByRole('button', { name: `Adjust face ${i + 1}` })).toBeVisible();
+  }
+  expect(await people()).toBe(4);
+  // tapping a face reopens the editor
+  await page.getByRole('button', { name: 'Adjust face 1' }).click();
+  await expect(page.getByTestId('face-crop')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('face-crop')).toBeHidden();
+  for (const name of ['Big cheer', 'Arm in arm', 'Kick line', 'Jump shot', 'Ta-da!']) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: `test-results/group-photo-${name.replace(/\W+/g, '').toLowerCase()}.png` });
+  }
+  await page.getByTestId('pose-random').click();
+  await expect(page.locator('.ph-pose[aria-pressed=true]')).not.toHaveText('Ta-da!');
+  await page.getByRole('button', { name: 'Remove face 2' }).click();
+  expect(await people()).toBe(3);
+  const download = page.waitForEvent('download');
+  await page.getByTestId('shutter').click();
+  expect((await download).suggestedFilename()).toMatch(/\.png$/);
+  // phone width: the strip wraps but stays fully on screen, shutter included
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(1800); // camera eases to the portrait framing
+  const strip = await page.locator('#photo').boundingBox();
+  expect(strip.x).toBeGreaterThanOrEqual(0);
+  expect(strip.x + strip.width).toBeLessThanOrEqual(390);
+  expect(strip.y + strip.height).toBeLessThanOrEqual(844);
+  await expect(page.getByTestId('shutter')).toBeInViewport();
+  await page.screenshot({ path: 'test-results/group-photo-phone.png' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'Close photo mode' }).click();
+  expect(await people()).toBe(0);
+  await expect(page.locator('#side')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

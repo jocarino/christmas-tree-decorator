@@ -313,3 +313,49 @@ body[data-phase=decorate] #tray { display: flex; }
 @media (prefers-reduced-motion: reduce) {
   .elf-note, .jingles, .wanted, .phase-tab, .tray-tab, .thumb canvas, .toast { animation: none !important; transition: none !important; }
 }
+
+/* group photo: one strip (faces, group poses, shutter); the rest of the UI steps aside */
+body[data-photo] :is(#side, #tray, #inspector, .elf-note) { display: none !important; }
+#photo {
+  left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 12px;
+  padding: 8px 10px; border-radius: 999px; max-width: calc(100vw - 32px);
+}
+.ph-faces { display: flex; gap: 6px; padding: 6px; border-radius: 999px; flex: none; background: radial-gradient(120% 140% at 50% 0%, #8e2229, #4c0f13); }
+.ph-slot { position: relative; }
+.ph-cup {
+  width: 48px; height: 48px; padding: 0; border-radius: 50%; overflow: hidden; color: #f1c9b0; font-size: 24px; font-weight: 400;
+  background: radial-gradient(circle at 50% 38%, #3d0b0f, #5a1318 60%, #6e1a20); box-shadow: inset 0 4px 9px rgba(0,0,0,.6);
+}
+.ph-cup:hover { background: radial-gradient(circle at 50% 38%, #4d1015, #6a1a20 60%, #7e2228); }
+.ph-cup.empty { outline: 2px dashed rgba(255,230,210,.5); outline-offset: -5px; }
+.ph-cup img { width: 100%; height: 100%; object-fit: cover; border: 2px solid var(--cream); border-radius: 50%; }
+.ph-x {
+  position: absolute; top: -4px; right: -4px; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 14px; line-height: 1;
+  background: var(--cream); color: var(--velvet-500); box-shadow: 0 2px 4px rgba(0,0,0,.35);
+}
+.ph-poses { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.ph-pose { padding: 6px 11px; border-radius: 999px; font-size: 13px; white-space: nowrap; flex: none; }
+.ph-pose[aria-pressed=true] { background: var(--kraft-400); color: var(--kraft-ink); font-weight: 600; }
+.ph-shutter {
+  flex: none; width: 48px; height: 48px; padding: 0; border-radius: 50%;
+  background: linear-gradient(#9a2830, var(--velvet-600)); box-shadow: 0 0 0 3px var(--cream), 0 0 0 5px var(--velvet-600);
+}
+.ph-shutter:hover { filter: brightness(1.15); background: linear-gradient(#9a2830, var(--velvet-600)); }
+.ph-close { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 20px; background: none; }
+@media (max-width: 720px) {
+  #photo { flex-wrap: wrap; justify-content: center; border-radius: 18px; bottom: 10px; }
+  .ph-poses { order: 3; width: 100%; }
+}
+
+/* face editor: the photo behind a round window, exactly the standee's head */
+.face-editor { position: relative; width: min(340px, calc(100vw - 32px)); padding: 18px 18px 16px; text-align: center; }
+.face-editor h2 { margin: 0 0 12px; font-size: 18px; }
+.fe-frame { position: relative; width: 100%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: var(--velvet-800);
+  box-shadow: 0 0 0 6px var(--cream), 0 0 0 8px var(--kraft-400); }
+.fe-view { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.fe-view:active { cursor: grabbing; }
+.fe-zoom { display: flex; align-items: center; gap: 10px; margin: 18px 4px 14px; font-size: 18px; color: var(--kraft-ink); }
+.fe-zoom input { flex: 1; }
+.fe-actions { display: flex; justify-content: space-between; gap: 8px; }
+.fe-actions button { white-space: nowrap; }
+.fe-actions .primary { flex: 1; justify-content: center; }

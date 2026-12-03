@@ -8,6 +8,7 @@ import { state, checkpoint, dropCheckpoint } from './state.js';
 import { catalog } from './catalog.js';
 import { buildTree } from './scene/tree3d.js';
 import { buildRoom, spotsFor } from './scene/room3d.js';
+import { buildPeople, groupHalfWidth } from './scene/people3d.js';
 
 /** Transient UI state (not saved / not undoable). */
 export const ui = {
@@ -23,7 +24,7 @@ export const emit = (reason) => ui.listeners.forEach((f) => f(reason));
 export const typeOf = (item) => catalog.get(item.cat, item.type);
 
 let renderer, scene, camera, controls, composer, bloom, canvas;
-let room, roomLoc = null, treeObj = null, treeKey = '';
+let room, roomLoc = null, people, treeObj = null, treeKey = '';
 const itemRoot = new THREE.Group();
 const cache = new Map(); // item id -> { key, wrapper, obj, hit }
 const raycaster = new THREE.Raycaster();
@@ -397,8 +398,14 @@ let camGoal = null;
 function phaseCamera() {
   const g = getGeom(), mid = (g.topY - 0.1) / 2, h = g.topY + 0.9; // topper above the tip + floor round the pot (presents)
   if (ui.phase === 'find') return { pos: new THREE.Vector3(0.4, 2.2, 6.2), target: new THREE.Vector3(0, 1.25, -0.6) };
-  const fullH = canvas.clientHeight, freeH = fullH - 64 - (ui.phase === 'decorate' ? 175 : 0);
-  const d = Math.max(h, g.maxRadius * 2.2) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.08 * (fullH / freeH);
+  const fullH = canvas.clientHeight, freeH = fullH - 64 - viewBottom();
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  let d = Math.max(h, g.maxRadius * 2.2) / (2 * tanV) * 1.08 * (fullH / freeH);
+  const n = people.count;
+  if (n) { // group photo: fit everyone across, not just the tree (still capped by the room below)
+    const halfW = groupHalfWidth(n, people.compact(camera), g.maxRadius);
+    d = Math.max(d, (halfW / (tanV * camera.aspect)) * 1.05);
+  }
   const dir = camera.position.clone().sub(controls.target).setY(0);
   if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1);
   dir.normalize();
@@ -410,10 +417,14 @@ export function focusCamera() {
   camGoal = { ...phaseCamera(), until: clock.elapsedTime + 4 };
 }
 
+/** Screen height kept free at the bottom: the decorate tray, or the group-photo strip (it wraps on phones). */
+const viewBottom = () => (people.count ? (canvas.clientWidth <= 720 ? 130 : 80) : ui.phase === 'decorate' ? 175 : 0);
+
 /** Shift the projection so the scene centres in the screen area not covered by the side panel / tray. */
 function applyViewOffset() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
-  const side = w > 900 ? 310 : 250, top = 64, bottom = ui.phase === 'decorate' ? 175 : 0;
+  const photo = people.count > 0; // photo mode hides the side panel and tray; only the strip remains
+  const side = photo ? 0 : w > 900 ? 310 : 250, top = 64, bottom = viewBottom();
   const cx = side + (w - side) / 2, cy = top + (h - top - bottom) / 2;
   camera.setViewOffset(w, h, -(cx - w / 2), -(cy - h / 2), w, h);
   // The find view is framed for a 1440x900 window and the camera can't step back (the room's front wall),
@@ -432,6 +443,7 @@ function resize() {
   camera.aspect = w / h;
   applyViewOffset();
   camera.updateProjectionMatrix();
+  if (people?.count) focusCamera(); // the group layout depends on the screen shape
 }
 
 // ---------- render ----------
@@ -460,6 +472,7 @@ export function render() {
   shadowDirty = false;
   try { room?.update(env); } catch (e) { console.error(e); }
   try { treeObj?.update?.(env); } catch (e) { console.error(e); }
+  if (people.update(camera, env.geom)) shadowDirty = true;
   syncItems();
   updateSelection();
   bloom.strength = 0.25 + 0.85 * ui.darkAmt;
@@ -657,6 +670,8 @@ export function initEngine(el, hooks) {
   env = { three: THREE, camera, scene, renderer, getImage, strandPath, resample, t: 0, dt: 0, dark: 0 };
   setRoom();
   scene.add(itemRoot);
+  people = buildPeople();
+  scene.add(people.group);
   resize();
   window.addEventListener('resize', resize);
   let lastErr = 0;
@@ -666,6 +681,15 @@ export function initEngine(el, hooks) {
   };
   loop();
 }
+
+/** Group-photo standees: faces = loaded images (0..4), pose = index into GROUP_POSES. */
+export function setPeople(faces, pose) {
+  const before = people.count;
+  people.set(faces, pose);
+  shadowDirty = true;
+  if (people.count !== before) { applyViewOffset(); camera.updateProjectionMatrix(); focusCamera(); } // reframe for the group
+}
+export const peopleCount = () => people.count;
 
 export function screenshot() {
   ui.hideUI = true;
