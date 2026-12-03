@@ -11,7 +11,8 @@ const SAVE_KEY = 'xmas-tree-decorator-v1';
 
 const fresh = () => ({
   tree: { type: 'fir', height: 0.75, width: 0.7, density: 0.7, color: '#2f6b3a', snow: 0, pot: 'terracotta', potColor: '#b5532f' },
-  spots: {},     // spotId -> 'found'
+  location: 'house', // where the tree stands (scene/room3d.js LOCATIONS)
+  spots: {},     // spotId -> 'found' (spot ids are unique across locations)
   unlocked: {},  // category -> true
   items: [],
   dark: false,
