@@ -50,6 +50,26 @@ export const getGeom = () => {
 const vOfY = (g, y) => (g.topY - y) / (g.topY - g.baseY);
 const yOfV = (g, v) => g.topY - v * (g.topY - g.baseY);
 
+// Hanging decorations hook onto the nearest real branch (geom.hooks) instead of the smooth hit surface, and get a short
+// wire up into it, so they never float between branch tiers.
+const hangs = (type) => type?.category === 'baubles' || type?.category === 'ornaments';
+const HOOK_DROP = 0.03, HOOK_REACH = 0.18; // wire length; how far a branch may be from where the item was put
+let hookMesh = null;
+function hook() {
+  if (!hookMesh) {
+    const curve = new THREE.CatmullRomCurve3([[0, 0, 0], [0, HOOK_DROP * 0.6, 0.002], [0, HOOK_DROP + 0.01, -0.008]].map((p) => new THREE.Vector3(...p)));
+    const g = new THREE.TubeGeometry(curve, 8, 0.0016, 5), m = new THREE.MeshStandardMaterial({ color: 0x9a8350, metalness: 0.8, roughness: 0.35 });
+    g.userData.shared = m.userData.shared = true;
+    hookMesh = new THREE.Mesh(g, m);
+  }
+  return hookMesh.clone();
+}
+function nearestHook(g, p) {
+  let best = null, bd = HOOK_REACH * HOOK_REACH;
+  for (const h of g.hooks ?? []) { const d = h.distanceToSquared(p); if (d < bd) { bd = d; best = h; } }
+  return best;
+}
+
 /** World position + outward angle for a tree item. */
 export function itemPos(item) {
   const g = getGeom(), type = typeOf(item);
@@ -57,7 +77,9 @@ export function itemPos(item) {
   if (type?.snap === 'base') return new THREE.Vector3(0, 0, 0);
   if (item.anchor === 'floor') return new THREE.Vector3(item.x, 0, item.z);
   const r = g.radiusAt(item.v) * (item.r ?? 1);
-  return new THREE.Vector3(Math.sin(item.a) * r, yOfV(g, item.v), Math.cos(item.a) * r);
+  const p = new THREE.Vector3(Math.sin(item.a) * r, yOfV(g, item.v), Math.cos(item.a) * r);
+  const h = hangs(type) && nearestHook(g, p);
+  return h ? p.copy(h).setY(h.y - HOOK_DROP) : p;
 }
 
 function setFromWorld(item, p) {
@@ -202,6 +224,7 @@ function buildItem(item, type) {
   try { obj = type.build3d ? type.build3d(item, env) : item.kind === 'strand' ? fallbackStrand(item) : iconSprite(type, item.size); }
   catch (e) { console.error(e); obj = new THREE.Group(); }
   wrapper.add(obj);
+  if (hangs(type)) wrapper.add(hook());
   cheapGlass(obj);
   let hit = null;
   if (item.kind === 'strand') { // fat invisible tube so thin strands are easy to click
@@ -222,7 +245,7 @@ function placeWrapper(item, w) {
   if (item.kind === 'strand') { w.position.set(0, 0, 0); w.rotation.set(0, 0, 0); return; }
   w.position.copy(itemPos(item));
   if (item.anchor === 'tree' && !type.snap) {
-    w.rotation.set(0, item.a, 0, 'YXZ'); // local +Z faces outward from the trunk
+    w.rotation.set(0, Math.atan2(w.position.x, w.position.z), 0, 'YXZ'); // local +Z faces outward from the trunk
     w.rotateZ(item.rot);
   } else w.rotation.set(0, item.rot + (item.anchor === 'floor' ? Math.atan2(item.x, item.z) : 0), 0);
 }
@@ -626,7 +649,7 @@ export function spotScreenPoint(id) {
 export const floorScreenPoint = (x, z) => toClient(new THREE.Vector3(x, 0, z));
 export const isCameraSettled = () => !camGoal && lastPhase === ui.phase;
 /** Test/debug helpers: built 3D object of an item — its screen centre and its world-space size. */
-const boxOf = (id) => { const c = cache.get(id); return c ? new THREE.Box3().setFromObject(c.wrapper) : null; };
+const boxOf = (id) => { const c = cache.get(id); return c ? new THREE.Box3().setFromObject(c.obj) : null; }; // obj, not wrapper: the hook alone mustn't pass as a built item
 export const itemScreenPoint = (id) => { const b = boxOf(id); return b && toClient(b.getCenter(new THREE.Vector3())); };
 export const itemSize = (id) => { const b = boxOf(id); return b && !b.isEmpty() ? b.getSize(new THREE.Vector3()).toArray() : [0, 0, 0]; };
 export const itemAt = (clientX, clientY) => hitItem(clientX, clientY)?.id ?? null;
