@@ -348,3 +348,10 @@ test('decorations must land on the tree; locked categories explain where to look
   await expect(page.locator('.toast').last()).toContainText(/tree/i);
   expect(errors).toEqual([]);
 });
+
+test('the tree autosaves when you leave and comes back on reload', async ({ page }) => {
+  await page.evaluate(() => { const t = __game.catalog.inCategory('baubles')[0]; __game.placeItem(t, { point: __game.randomPoint(t) }); });
+  await page.reload(); // no Save press: pagehide autosave + startup restore
+  expect((await s(page)).items.length).toBe(1);
+  await expect(page.locator('body')).toHaveAttribute('data-phase', 'decorate');
+});

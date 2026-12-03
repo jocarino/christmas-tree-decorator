@@ -1,4 +1,4 @@
-import { state, CATEGORIES, checkpoint, undo, reset, save, load, hasSave } from './state.js';
+import { state, CATEGORIES, checkpoint, dropCheckpoint, undo, reset, save, load } from './state.js';
 import { catalog } from './catalog.js';
 import { TREE_TYPES, POTS } from './scene/tree3d.js';
 import { ROOM_SPOTS } from './scene/room3d.js';
@@ -469,7 +469,18 @@ export function initUI() {
   });
   let t = 0;
   setInterval(() => { t += 0.1; if (thumbs.length && ui.phase === 'decorate' && !document.hidden) drawThumbs(t); }, 100);
+  // dev hack: ?skipfind unlocks every box and jumps straight to decorating
+  // autosave on leave/tab-hide (pagehide alone misses mobile tab kills), auto-restore on start
+  document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+  window.addEventListener('pagehide', save);
+  const restored = load();
+  if (restored) dropCheckpoint(); // so Ctrl+Z can't undo the restore back to a bare tree
+  const skipFind = new URLSearchParams(location.search).has('skipfind');
+  if (skipFind) {
+    for (const s of ROOM_SPOTS) { state.spots[s.id] = 'found'; state.unlocked[s.category] = true; }
+  }
   renderTray();
-  setPhase('tree');
-  if (hasSave()) toast('You have a saved tree. Press Load, top right, to continue it.');
+  syncNight();
+  setPhase(skipFind ? 'decorate' : restored && state.items.length ? 'decorate' : 'tree');
+  if (restored) toast('Welcome back! Your tree is just as you left it.');
 }
