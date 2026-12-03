@@ -27,7 +27,7 @@ function socket(ctx, r, metal = '#c9a24e') {
 function topper(id, name, opts, options, draw, cfg = {}) {
   const t = {
     id, name, category: 'toppers', kind: 'point', anchor: 'tree', snap: 'top', unique: true, layer: 'normal',
-    glow: !!cfg.glow, size: 0.16, opts, options,
+    glow: !!cfg.glow, size: 0.2, opts, options,
     build3d: (it, env) => build3d(id, it, env),
     update3d,
     draw(ctx, it, env) {
@@ -504,6 +504,7 @@ function build3d(id, it, env) {
   const root = new THREE.Group();
   BUILD[id](root, env, it.opts);
   root.scale.setScalar(it.size);
+  root.position.y = -0.22 * it.size; // sink the socket over the leader so the topper sits on the tree, not above it
   return root;
 }
 function update3d(obj, it, env) {

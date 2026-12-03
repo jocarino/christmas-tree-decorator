@@ -409,7 +409,7 @@ export function render() {
   ui.darkAmt += ((state.dark ? 1 : 0) - ui.darkAmt) * Math.min(1, dt * 4);
   Object.assign(env, {
     t, dt, dark: ui.darkAmt, tree: state.tree, phase: ui.phase, selected: ui.selectedId,
-    spots: state.spots, hoverSpot: ui.hoverSpot, nextSpot: ROOM_SPOTS.find((s) => !state.spots[s.id])?.id ?? null,
+    spots: state.spots, hoverSpot: ui.hoverSpot, nextSpot: ROOM_SPOTS.find((s) => !state.spots[s.id])?.id ?? null, pointAt: !!ui.pointAt,
   });
   env.geom = getGeom();
   if (ui.phase !== lastPhase) { lastPhase = ui.phase; applyViewOffset(); camera.updateProjectionMatrix(); focusCamera(); }
@@ -438,9 +438,26 @@ function updateSelection() {
   const it = selected();
   const c = it && cache.get(it.id);
   if (!c || it.kind === 'strand' || ui.hideUI) { if (selBox) selBox.visible = false; return; }
-  if (!selBox) { selBox = new THREE.BoxHelper(c.wrapper, 0xffe08a); selBox.material.depthTest = false; selBox.renderOrder = 999; scene.add(selBox); }
+  if (!selBox) { selBox = selRing(); scene.add(selBox); }
   selBox.visible = true;
-  selBox.setFromObject(c.wrapper);
+  const box = new THREE.Box3(); // meshes only: glow sprites would make the ring far too big
+  c.wrapper.traverse((o) => { if (o.isMesh && !o.isSprite) box.expandByObject(o, false); });
+  if (box.isEmpty()) box.setFromObject(c.wrapper);
+  const s = box.getBoundingSphere(new THREE.Sphere());
+  selBox.position.copy(s.center);
+  selBox.material.rotation = clock.elapsedTime * 0.4;
+  selBox.scale.setScalar(s.radius * 2.6 * (1 + 0.04 * Math.sin(clock.elapsedTime * 4)));
+}
+/** Soft glowing ring that always faces the camera — marks the selected item without a hard box. */
+function selRing() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const x = cv.getContext('2d');
+  x.shadowColor = '#ffd36b'; x.shadowBlur = 10; x.strokeStyle = 'rgba(255,236,170,0.9)'; x.lineWidth = 3;
+  x.setLineDash([10, 7]); x.beginPath(); x.arc(64, 64, 50, 0, Math.PI * 2); x.stroke();
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sp.renderOrder = 999;
+  return sp;
 }
 
 // ---------- canvas input ----------

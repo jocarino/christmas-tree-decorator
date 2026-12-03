@@ -63,6 +63,27 @@ body[data-phase=decorate] #side { max-height: calc(100vh - 240px); }
 .hint { background: rgba(232, 176, 74, .18); border: 1px solid rgba(232, 176, 74, .5); border-radius: 10px; padding: 10px; font-size: 15px; animation: hintpulse 2s ease-in-out infinite; }
 .hint.done { animation: none; background: rgba(63, 143, 90, .3); border-color: #8fd6a4; }
 @keyframes hintpulse { 50% { box-shadow: 0 0 18px rgba(255, 210, 120, .45); } }
+/* Jingles' notes: a cream card with a red-green candy border, a holly corner and a scrawled signature */
+.elf-note {
+  position: relative; margin: 18px 10px 14px; padding: 14px 14px 12px; border-radius: 10px; color: #4a2a18; text-align: left;
+  background: radial-gradient(circle at 20% 10%, #fffaf0, #f6e7c8 70%, #ecd6a8);
+  box-shadow: 0 0 0 3px #fff4e3, 0 0 0 6px var(--accent-2), 0 0 0 9px var(--green), 0 10px 24px rgba(0,0,0,.45);
+  transform: rotate(-1deg); animation: elf-in .4s cubic-bezier(.2, 1.4, .4, 1);
+}
+.elf-note::after { content: '🌿'; position: absolute; top: -14px; right: -8px; font-size: 26px; transform: rotate(25deg); filter: drop-shadow(0 2px 2px rgba(0,0,0,.3)); }
+.elf-note h2, .elf-note h3 { margin: 0 0 6px; font-family: 'Mountains of Christmas', cursive; color: var(--accent-2); line-height: 1.1; }
+.elf-note h3 { font-size: 22px; }
+.elf-note p { margin: 0 0 8px; font-size: 15px; line-height: 1.4; }
+.elf-riddle { font-style: italic; }
+.elf-quip { color: var(--green); font-weight: 600; }
+.elf-nudge { background: rgba(200, 66, 59, .1); border-left: 3px solid var(--accent-2); padding: 5px 8px; border-radius: 4px; }
+.elf-sign { font-family: 'Mountains of Christmas', cursive; font-size: 18px; color: #7a4a2a; text-align: right; }
+.elf-help { color: #4a2a18; background: rgba(232, 176, 74, .35); border-color: rgba(122, 74, 42, .4); width: 100%; }
+.elf-help:hover { background: rgba(232, 176, 74, .55); }
+.elf-note.big { width: min(480px, 100%); padding: 26px 28px 20px; transform: rotate(-1.5deg); }
+.elf-note.big h2 { font-size: 40px; text-align: center; }
+.elf-note.big p { font-size: 17px; }
+@keyframes elf-in { from { transform: rotate(-6deg) translateY(16px) scale(.92); opacity: 0; } }
 .checklist { list-style: none; padding: 0; margin: 12px 0; font-size: 15px; }
 .checklist li { padding: 4px 0; }
 .checklist li.done { color: #bff0c9; }

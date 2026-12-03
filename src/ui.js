@@ -40,6 +40,7 @@ export function setPhase(p) {
   document.querySelectorAll('.phase-tab').forEach((b) => b.classList.toggle('active', b.dataset.phase === p));
   if (p !== 'decorate') select(null);
   renderSide();
+  if (p === 'find' && !introSeen && !ROOM_SPOTS.some((s) => state.spots[s.id])) { introSeen = true; introNote(); }
 }
 
 function renderSide() {
@@ -91,14 +92,53 @@ function treePanel() {
   ];
 }
 
+// ---------- find: Jingles the naughty elf ----------
+const ELF_SIGN = '— Jingles 🧝 (Naughty List: 247 years in a row)';
+const HINT_AFTER = 40_000; // each 40 s stuck on one riddle reveals the next hint step
+let hintSpot = null, hintLevel = 0, hintTimer = 0, introSeen = false, lastQuip = null;
+const setHint = (lvl) => { hintLevel = lvl; ui.pointAt = lvl >= 2; renderSide(); };
+
+/** A paper note from the elf over the room; resolves when its button is pressed. */
+function elfNote(title, paras, btn, testid) {
+  return new Promise((resolve) => {
+    const go = h('button', { class: 'primary', 'data-testid': testid + '-go', onclick: () => { root.replaceChildren(); resolve(); } }, btn);
+    const root = $('#modal-root');
+    root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'elf-title' },
+      h('div', { class: 'elf-note big', 'data-testid': testid },
+        h('h2', { id: 'elf-title' }, title), paras.map((p) => h('p', {}, p)), h('p', { class: 'elf-sign' }, ELF_SIGN), go)));
+    go.focus();
+  });
+}
+
+const introNote = () => elfNote('Ho ho HOLD ON!', [
+  'Did you think decorating would be EASY? Pfft. While you were busy picking a tree, I tiptoed round and hid every single box of decorations. Lights, baubles, the lot. Hee hee!',
+  'I\'m not TOTALLY mean. I left you riddles. Solve each one, find the box, and you get the next. Five boxes, five riddles. Ready?',
+], 'Let\'s find them!', 'elf-intro');
+
+const finaleNote = () => elfNote('You found them ALL?!', [
+  'Fine, FINE. Go make that tree gorgeous. I\'ll be watching… 👀',
+  'Merry Christmas!',
+], 'Let\'s decorate! →', 'elf-finale');
+
 function findPanel() {
   const next = ROOM_SPOTS.find((s) => !state.spots[s.id]);
   const found = ROOM_SPOTS.filter((s) => state.spots[s.id]).length;
+  if (next?.id !== hintSpot) { hintSpot = next?.id; hintLevel = 0; ui.pointAt = false; }
+  clearTimeout(hintTimer);
+  if (next && hintLevel < 2) hintTimer = setTimeout(() => ui.phase === 'find' && setHint(hintLevel + 1), HINT_AFTER);
   return [
     h('h2', {}, '2 · Find the decorations'),
-    h('p', { class: 'muted' }, `The boxes are hidden around the room. Follow the glowing hints and click to search. (${found}/${ROOM_SPOTS.length} found)`),
+    h('p', { class: 'muted' }, `A naughty elf hid the boxes! Solve the riddle, then click the spot to search. (${found}/${ROOM_SPOTS.length} found)`),
     next
-      ? h('div', { class: 'hint', 'data-testid': 'hint' }, h('b', {}, '💡 Hint: '), next.hint)
+      ? h('div', { class: 'elf-note', 'data-testid': 'clue-card' },
+        lastQuip && h('p', { class: 'elf-quip', 'data-testid': 'elf-quip' }, `“${lastQuip}”`),
+        h('h3', {}, `Riddle ${found + 1} of ${ROOM_SPOTS.length}`),
+        h('p', { class: 'elf-riddle', 'data-testid': 'hint' }, next.hint),
+        hintLevel >= 1 ? h('p', { class: 'elf-nudge', 'data-testid': 'nudge' }, '🤫 ', next.nudge) : null,
+        hintLevel >= 2 ? h('p', { class: 'elf-nudge' }, '🙄 Oh, alright… follow the glowing arrow.') : null,
+        h('p', { class: 'elf-sign' }, '— Jingles 🧝'),
+        hintLevel < 2 ? h('button', { class: 'elf-help', 'data-testid': 'need-hint', onclick: () => setHint(hintLevel + 1) },
+          hintLevel ? '🙈 Still stuck? Show me!' : '🤔 Need a hint?') : null)
       : h('div', { class: 'hint done' }, '🎉 You found every box! Time to decorate.'),
     h('ul', { class: 'checklist' }, ROOM_SPOTS.map((s) => {
       const cat = CATEGORIES.find((c) => c.id === s.category);
@@ -319,6 +359,7 @@ export async function onSpotClick(spot) {
   if (opening) return;
   opening = true;
   state.spots[spot.id] = 'found';
+  lastQuip = spot.quip;
   renderSide();
   try {
     await openBox({ category: spot.category, label: spot.label, types: catalog.inCategory(spot.category) });
@@ -331,7 +372,7 @@ export async function onSpotClick(spot) {
   renderSide();
   const cat = CATEGORIES.find((c) => c.id === spot.category);
   toast(`${cat?.icon ?? ''} ${cat?.label ?? spot.category} unlocked!`);
-  if (ROOM_SPOTS.every((s) => state.spots[s.id])) setTimeout(() => setPhase('decorate'), 600);
+  if (ROOM_SPOTS.every((s) => state.spots[s.id])) finaleNote().then(() => setPhase('decorate'));
 }
 
 // ---------- top bar ----------

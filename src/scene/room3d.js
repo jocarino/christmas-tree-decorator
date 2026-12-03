@@ -7,14 +7,24 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { TAU, clamp, rng, canvasTex } from './util3d.js';
 import * as TX from './roomtex.js';
 
+// hint = the elf's riddle (step 0), nudge = vaguer help (step 1), quip = the elf's grumble once that box is found.
 export const ROOM_SPOTS = [
-  { id: 'attic', label: 'up in the attic', category: 'lights', hint: 'Grandpa always said the lights live up where the ladder goes… look up!' },
-  { id: 'dresser', label: 'the dresser', category: 'baubles', hint: 'Grandma keeps the shiny baubles tucked away with her best china.' },
-  { id: 'sofa', label: 'behind the sofa', category: 'ornaments', hint: 'Something rustled behind the comfy old sofa… go and have a look!' },
-  { id: 'stairs', label: 'under the stairs', category: 'toppers', hint: 'The star always sleeps in the little cupboard under the stairs.' },
-  { id: 'fireplace', label: 'by the fireplace', category: 'extras', hint: 'Warm your toes — then peek beside the crackling fire.' },
-];
-const CALL = { attic: 'Search the attic!', dresser: 'Search the dresser!', sofa: 'Look behind the sofa!', stairs: 'Look under the stairs!', fireplace: 'Peek by the fireplace!' };
+  { id: 'attic', label: 'up in the attic', category: 'lights',
+    hint: 'Your twinkly lights went up, up, UP, where dusty boxes sleep. Look for a little square door that isn\'t on any wall.',
+    nudge: 'Stop staring at the floor. Ever tried looking at the ceiling?', quip: 'WHAT?! Already? Beginner\'s luck…' },
+  { id: 'dresser', label: 'the dresser', category: 'baubles',
+    hint: 'I hid the shiny round things with some flat round friends. They stand in a row all year, waiting for Sunday dinner.',
+    nudge: 'Plates, plates, plates… something round is hiding among the round things.', quip: 'Hmph. You didn\'t break a single plate. Boring.' },
+  { id: 'sofa', label: 'behind the sofa', category: 'ornaments',
+    hint: 'I had a nap on something soft and squishy with two tartan pillows. When I woke up I\'d \u2018accidentally\u2019 left a box behind it. Oops.',
+    nudge: 'Comfy seat, plaid pillows… look BEHIND, not on top.', quip: 'Hey! That was my nap spot!' },
+  { id: 'stairs', label: 'under the stairs', category: 'toppers',
+    hint: 'The star sleeps in a little room with a slanted ceiling. People stomp over its roof all day and never knock. It has a brass knob and a creaky secret.',
+    nudge: 'Step… step… step… what\'s underneath all those steps?', quip: 'Okay, okay, you\'re good at this. Grr.' },
+  { id: 'fireplace', label: 'by the fireplace', category: 'extras',
+    hint: 'Last one! Somewhere toasty, where three stockings hang and two candles glow. Find the treasure chest and warm your toes.',
+    nudge: 'Follow the crackle and pop. Beside the fire, not in it!', quip: 'Fine, FINE. That was my best hiding spot.' },
+];const CALL = { attic: 'Search the attic!', dresser: 'Search the dresser!', sofa: 'Look behind the sofa!', stairs: 'Look under the stairs!', fireplace: 'Peek by the fireplace!' };
 
 // room dimensions (m)
 const W = 4, BACK = -3.5, FRONT = 7.2, CEIL = 3, WAIN = 0.95;
@@ -662,7 +672,7 @@ export function buildRoom(env = {}) {
       I.open += ((found ? 1 : 0) - I.open) * Math.min(1, dt * 3);
       if (Math.abs(I.open - (found ? 1 : 0)) < 0.001) I.open = found ? 1 : 0;
       I.anim(I.open, finding);
-      const isNext = finding && e.nextSpot === s.id, isHover = finding && !found && e.hoverSpot === s.id;
+      const isNext = finding && e.pointAt && e.nextSpot === s.id, isHover = finding && !found && e.hoverSpot === s.id;
       const goal = isNext ? 0.18 + 0.4 * pulse : 0;
       I.glow += (goal - I.glow) * Math.min(1, dt * 8);
       I.hover += ((isHover ? 1 : 0) - I.hover) * Math.min(1, dt * 10);
@@ -670,10 +680,10 @@ export function buildRoom(env = {}) {
       tmp.copy(gold).lerp(hoverCol, I.hover);
       for (const m of I.mats) { m.emissive.copy(tmp); m.emissiveIntensity = amt; }
       const sp = sparkles[s.id];
-      sp.visible = finding && !found && !isNext;
+      sp.visible = finding && e.pointAt && !found && !isNext; // no sparkles until the player asks: they'd give the riddles away
       if (sp.visible) sp.material.opacity = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 3 + s.id.length));
     }
-    const next = finding && e.nextSpot && info[e.nextSpot];
+    const next = finding && e.pointAt && e.nextSpot && info[e.nextSpot];
     halo.visible = arrow.visible = label.visible = !!next;
     if (next) {
       const I = next, up = e.nextSpot !== 'attic', bob = Math.sin(t * 3) * 0.07;

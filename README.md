@@ -18,7 +18,7 @@ npm run preview    # serve the built dist/
 ## How to play
 
 1. **Tree:** choose from 10 tree types (Fir, Blue Spruce, Pine, Snowy Flocked, White, Silver Tinsel, Gold Tinsel, Pink Candy, Black Gothic, Rainbow). Use the sliders for height, width, bushiness and snow/flocking, pick any colour, and choose one of 7 pots/stands with any pot colour. Changes show live.
-2. **Find:** the decoration boxes are hidden in the attic hatch, the dresser, behind the sofa, under the stairs and by the fireplace. A glowing outline, a bobbing arrow and a hint in the side panel point to the next one. Click the spot, click the box to fling its lid off, then press **Unpack** to unlock that category.
+2. **Find:** the decoration boxes are hidden in the attic hatch, the dresser, behind the sofa, under the stairs and by the fireplace. Jingles, a naughty elf, hid them and leaves a riddle card in the side panel for each one. Stuck? **Need a hint?** gives a vaguer clue first, then the glowing outline and bobbing arrow (both also arrive on their own after 40 s per step). Click the spot, click the box to fling its lid off, then press **Unpack** to unlock that category.
 3. **Decorate:**
    - Drag empty space to orbit around the tree; scroll to zoom.
    - Drag items from the tray onto the tree (they stick where your pointer hits the branches), or click an item to hang it on the side facing you.

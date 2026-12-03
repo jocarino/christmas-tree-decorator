@@ -34,8 +34,8 @@ export function buildRoom(env)   // -> { group, spots: { [id]: THREE.Object3D },
   back/up in the Find phase — the 5 spots must be visible from there.
 - `spots[id]` is the clickable object for that hiding place (engine raycasts it + its children).
 - `update(env)` runs every frame: animate fire/snow, set night lighting (`env.dark` 0..1 eased), and show hints:
-  when `env.phase === 'find'`, `env.nextSpot` gets a pulsing glow + bobbing arrow; other unfound spots faint
-  sparkles; `env.hoverSpot` highlighted; found spots (`env.spots[id] === 'found'`) shown opened.
+  when `env.phase === 'find'` and `env.pointAt` (the player asked for the last hint step), `env.nextSpot` gets a
+  pulsing glow + bobbing arrow and other unfound spots faint sparkles (otherwise only the elf's riddles guide them); `env.hoverSpot` highlighted; found spots (`env.spots[id] === 'found'`) shown opened.
 - The room owns the lighting (ambient / hemisphere / sun or lamp lights). At night (`env.dark → 1`) dim them
   strongly; warm fire + lamp light remain.
 
