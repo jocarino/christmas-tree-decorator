@@ -1,7 +1,13 @@
-import { SCENE, state, checkpoint, dropCheckpoint } from './state.js';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { state, checkpoint, dropCheckpoint } from './state.js';
 import { catalog } from './catalog.js';
-import { drawTree, getTreeGeom } from './scene/tree.js';
-import { drawRoom, drawRoomGlow, drawSpots, ROOM_SPOTS } from './scene/room.js';
+import { buildTree } from './scene/tree3d.js';
+import { buildRoom, ROOM_SPOTS } from './scene/room3d.js';
 
 /** Transient UI state (not saved / not undoable). */
 export const ui = {
@@ -9,68 +15,85 @@ export const ui = {
   selectedId: null,
   hoverSpot: null,
   drawPathFor: null,    // item id whose path is being (re)drawn
-  hideUI: false,        // true while taking a screenshot
+  hideUI: false,
   darkAmt: 0,
-  listeners: new Set(), // called with (reason) when selection / items change
+  listeners: new Set(),
 };
 export const emit = (reason) => ui.listeners.forEach((f) => f(reason));
-
-// Floor items (presents) stay on the floor band in front of the wall.
-const FLOOR_MIN = 800, FLOOR_MAX = 960;
-let canvas, ctx, view = { scale: 1, ox: 0, oy: 0, dpr: 1, init: false };
-let geom = null;
-let lastTreeKey = '';
-let t0 = performance.now(), lastT = 0;
-
-// ---------- geometry helpers ----------
-export const getGeom = () => {
-  const key = JSON.stringify(state.tree);
-  if (key !== lastTreeKey || !geom) { geom = getTreeGeom(state.tree); lastTreeKey = key; }
-  return geom;
-};
 export const typeOf = (item) => catalog.get(item.cat, item.type);
 
+let renderer, scene, camera, controls, composer, bloom, canvas;
+let room, treeObj = null, treeKey = '';
+const itemRoot = new THREE.Group();
+const cache = new Map(); // item id -> { key, wrapper, obj, hit }
+const raycaster = new THREE.Raycaster();
+const clock = new THREE.Clock();
+const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+let selBox = null;
+let env = null;
+
+// ---------- tree geometry ----------
+export const getGeom = () => {
+  const key = JSON.stringify(state.tree);
+  if (key !== treeKey) {
+    treeObj?.dispose?.();
+    if (treeObj) scene.remove(treeObj.group);
+    treeObj = buildTree(state.tree, env);
+    scene.add(treeObj.group);
+    treeKey = key;
+  }
+  return treeObj.geom;
+};
+
+const vOfY = (g, y) => (g.topY - y) / (g.topY - g.baseY);
+const yOfV = (g, v) => g.topY - v * (g.topY - g.baseY);
+
+/** World position + outward angle for a tree item. */
 export function itemPos(item) {
   const g = getGeom(), type = typeOf(item);
-  if (type?.snap === 'top') return { x: g.cx, y: g.topY };
-  if (type?.snap === 'base') return { x: g.cx, y: g.floorY ?? g.baseY + 60 };
-  if (item.anchor === 'floor') return { x: item.x, y: item.y };
-  return { x: g.cx + item.u * g.width / 2, y: g.topY + item.v * g.height };
+  if (type?.snap === 'top') return new THREE.Vector3(0, g.topY, 0);
+  if (type?.snap === 'base') return new THREE.Vector3(0, 0, 0);
+  if (item.anchor === 'floor') return new THREE.Vector3(item.x, 0, item.z);
+  const r = g.radiusAt(item.v) * (item.r ?? 1);
+  return new THREE.Vector3(Math.sin(item.a) * r, yOfV(g, item.v), Math.cos(item.a) * r);
 }
 
-function setItemPos(item, x, y) {
+function setFromWorld(item, p) {
   const g = getGeom();
-  if (item.anchor === 'floor') { item.x = Math.max(-200, Math.min(1800, x)); item.y = Math.max(FLOOR_MIN, Math.min(FLOOR_MAX, y)); }
-  else { item.u = (x - g.cx) / (g.width / 2); item.v = (y - g.topY) / g.height; }
+  if (item.anchor === 'floor') {
+    // keep presents in the room and out of the trunk
+    const d = Math.hypot(p.x, p.z), min = 0.25;
+    const k = d < min ? min / Math.max(d, 1e-3) : 1;
+    item.x = THREE.MathUtils.clamp(p.x * k, -3.6, 3.6); item.z = THREE.MathUtils.clamp(p.z * k, -3, 3.4);
+  } else {
+    item.v = THREE.MathUtils.clamp(vOfY(g, p.y), 0.02, 1);
+    item.a = Math.atan2(p.x, p.z);
+    item.r = THREE.MathUtils.clamp(Math.hypot(p.x, p.z) / Math.max(0.01, g.radiusAt(item.v)), 0.4, 1.15);
+  }
 }
 
-// Strand geometry only changes with the tree or the strand's own shape options, so cache it per item.
+// ---------- strands ----------
 const pathCache = new WeakMap();
 export function strandPath(item) {
-  const key = lastTreeKey + '|' + item.mode + '|' + item.opts.turns + '|' + item.opts.from + '|' + item.opts.to + '|' + (item.points?.length ?? 0) + '|' + (item.points?.[0]?.u ?? '');
+  const g = getGeom();
+  const key = treeKey + '|' + item.mode + '|' + item.opts.turns + '|' + item.opts.from + '|' + item.opts.to + '|' + (item.points?.length ?? 0) + '|' + (item.points?.[0]?.v ?? '');
   const hit = pathCache.get(item);
   if (hit && hit.key === key) return hit.path;
-  const path = computeStrandPath(item);
-  pathCache.set(item, { key, path });
-  return path;
-}
-
-function computeStrandPath(item) {
-  getGeom();
-  const g = geom, pts = [];
-  if (item.mode === 'path' && item.points?.length > 1) {
-    for (const p of item.points) pts.push({ x: g.cx + p.u * g.width / 2, y: g.topY + p.v * g.height, z: 1 });
-  } else {
-    const turns = item.opts.turns ?? 5, from = item.opts.from ?? 0.08, to = item.opts.to ?? 0.9;
-    const n = Math.max(60, Math.round(turns * 80));
-    for (let i = 0; i <= n; i++) {
-      const s = i / n, v = from + (to - from) * s, a = s * turns * Math.PI * 2;
-      const hw = g.halfWidthAt(v) * 0.9;
-      pts.push({ x: g.cx + Math.sin(a) * hw, y: g.topY + v * g.height + Math.cos(a) * hw * 0.14, z: Math.cos(a) });
-    }
+  const pts = [];
+  const push = (v, a) => {
+    const r = g.radiusAt(v) * 1.02 + 0.015, p = new THREE.Vector3(Math.sin(a) * r, yOfV(g, v), Math.cos(a) * r);
+    p.n = new THREE.Vector3(Math.sin(a), 0.25, Math.cos(a)).normalize();
+    pts.push(p);
+  };
+  if (item.mode === 'path' && item.points?.length > 1) for (const q of item.points) push(q.v, q.a);
+  else {
+    const turns = item.opts.turns ?? 5, from = item.opts.from ?? 0.08, to = item.opts.to ?? 0.95;
+    const n = Math.max(80, Math.round(turns * 90));
+    for (let i = 0; i <= n; i++) { const s = i / n; push(from + (to - from) * s, s * turns * Math.PI * 2); }
   }
   let s = 0;
-  pts.forEach((p, i) => { if (i) s += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y); p.s = s; });
+  pts.forEach((p, i) => { if (i) s += p.distanceTo(pts[i - 1]); p.s = s; });
+  pathCache.set(item, { key, path: pts });
   return pts;
 }
 
@@ -79,23 +102,25 @@ export function resample(path, spacing) {
   let m = resampleCache.get(path);
   if (!m) resampleCache.set(path, (m = new Map()));
   let out = m.get(spacing);
-  if (!out) { out = doResample(path, spacing); if (m.size > 8) m.clear(); m.set(spacing, out); }
-  return out;
-}
-function doResample(path, spacing) {
-  const out = [];
-  if (!(spacing > 0)) return out;
-  if (path.length < 2) return out;
-  const total = path[path.length - 1].s;
-  let j = 1;
-  for (let d = 0; d <= total; d += spacing) {
-    while (j < path.length - 1 && path[j].s < d) j++;
-    const a = path[j - 1], b = path[j], k = b.s === a.s ? 0 : (d - a.s) / (b.s - a.s);
-    out.push({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, s: d });
+  if (out) return out;
+  out = [];
+  if (path.length > 1 && spacing > 0) {
+    const total = path[path.length - 1].s;
+    let j = 1;
+    for (let d = 0; d <= total; d += spacing) {
+      while (j < path.length - 1 && path[j].s < d) j++;
+      const a = path[j - 1], b = path[j], k = b.s === a.s ? 0 : (d - a.s) / (b.s - a.s);
+      const p = a.clone().lerp(b, k);
+      p.s = d; p.n = a.n.clone().lerp(b.n, k).normalize();
+      out.push(p);
+    }
   }
+  if (m.size > 8) m.clear();
+  m.set(spacing, out);
   return out;
 }
 
+// ---------- images ----------
 const imgCache = new Map();
 export function getImage(url) {
   if (!url) return null;
@@ -104,43 +129,145 @@ export function getImage(url) {
   return img.complete && img.naturalWidth ? img : null;
 }
 
+// ---------- item objects ----------
+// Fallback for types without build3d: a camera-facing sprite of the 2D tray icon.
+const iconTex = new Map();
+function iconSprite(type, size) {
+  let tex = iconTex.get(type);
+  if (!tex) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.translate(64, 64);
+    try { type.icon?.(ctx, 110, 0); } catch (e) { console.error(e); }
+    tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.userData.shared = true;
+    iconTex.set(type, tex);
+  }
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+  const s = new THREE.Sprite(mat);
+  s.scale.setScalar(size * 2.4);
+  s.position.y = type.anchor === 'floor' || type.snap ? size * 1.2 : -size * 1.0;
+  return s;
+}
+function fallbackStrand(item) {
+  const path = strandPath(item);
+  const curve = new THREE.CatmullRomCurve3(path.length > 1 ? path : [new THREE.Vector3(), new THREE.Vector3(0, 0.01, 0)]);
+  const col = new THREE.Color(item.opts.color || '#e8c050');
+  return new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(800, path.length * 2), 0.012, 6), new THREE.MeshStandardMaterial({ color: col, metalness: 0.6, roughness: 0.3 }));
+}
+
+function disposeTree(obj) {
+  obj.traverse((o) => {
+    if (o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
+    const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+    for (const m of mats) {
+      if (m.userData?.shared) continue;
+      if (m.map && !m.map.userData?.shared) m.map.dispose();
+      m.dispose();
+    }
+  });
+}
+
+const optsKey = (item) => {
+  let k = item.size + '|' + item.mode + '|';
+  for (const [key, v] of Object.entries(item.opts)) k += key + '=' + (typeof v === 'string' && v.length > 80 ? v.length + v.slice(-40) : v) + ';';
+  return k;
+};
+
+function buildItem(item, type) {
+  const wrapper = new THREE.Group();
+  wrapper.userData.itemId = item.id;
+  let obj;
+  try { obj = type.build3d ? type.build3d(item, env) : item.kind === 'strand' ? fallbackStrand(item) : iconSprite(type, item.size); }
+  catch (e) { console.error(e); obj = new THREE.Group(); }
+  wrapper.add(obj);
+  let hit = null;
+  if (item.kind === 'strand') { // fat invisible tube so thin strands are easy to click
+    const path = strandPath(item);
+    if (path.length > 1) {
+      hit = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path), Math.min(600, path.length), 0.035, 5),
+        new THREE.MeshBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.22, depthWrite: false, visible: false }));
+      wrapper.add(hit);
+    }
+  }
+  return { wrapper, obj, hit };
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+function placeWrapper(item, w) {
+  const type = typeOf(item);
+  w.scale.setScalar(item.kind === 'strand' ? 1 : item.scale);
+  if (item.kind === 'strand') { w.position.set(0, 0, 0); w.rotation.set(0, 0, 0); return; }
+  w.position.copy(itemPos(item));
+  if (item.anchor === 'tree' && !type.snap) {
+    w.rotation.set(0, item.a, 0, 'YXZ'); // local +Z faces outward from the trunk
+    w.rotateZ(item.rot);
+  } else w.rotation.set(0, item.rot + (item.anchor === 'floor' ? Math.atan2(item.x, item.z) : 0), 0);
+}
+
+function syncItems() {
+  const seen = new Set();
+  for (const item of state.items) {
+    const type = typeOf(item);
+    if (!type) continue;
+    seen.add(item.id);
+    const key = optsKey(item) + (item.kind === 'strand' ? '|' + treeKey + '|' + JSON.stringify(item.points ?? []).length : '');
+    let c = cache.get(item.id);
+    if (!c || c.key !== key || c.type !== type) {
+      if (c) { itemRoot.remove(c.wrapper); disposeTree(c.wrapper); }
+      c = { key, type, ...buildItem(item, type) };
+      cache.set(item.id, c);
+      itemRoot.add(c.wrapper);
+    }
+    c.item = item;
+    placeWrapper(item, c.wrapper);
+    if (type.update3d) { try { type.update3d(c.obj, item, env); } catch (e) { console.error(e); } }
+  }
+  for (const [id, c] of cache) if (!seen.has(id)) { itemRoot.remove(c.wrapper); disposeTree(c.wrapper); cache.delete(id); }
+}
+
 // ---------- item operations ----------
 export function selected() { return state.items.find((i) => i.id === ui.selectedId) || null; }
 export function select(id) { ui.selectedId = id; ui.drawPathFor = null; emit('select'); }
 
-/** Place a catalogue type at scene coords. Returns the item or an error string. */
-export function placeItem(type, x, y) {
-  const g = getGeom();
+/**
+ * Place a type. `at` is either { clientX, clientY } (dropped on the canvas) or { point: Vector3 } (already resolved).
+ * Returns the item, or an error string.
+ */
+export function placeItem(type, at) {
   const item = {
     id: state.nextId, cat: type.category, type: type.id, kind: type.kind || 'point',
-    anchor: type.anchor || 'tree', rot: 0, scale: 1, size: type.size || 26,
+    anchor: type.anchor || 'tree', rot: 0, scale: 1, size: type.size || 0.07,
     opts: structuredClone(type.opts || {}),
   };
-  if (item.kind === 'strand') { item.mode = 'spiral'; item.points = []; }
-  else if (!type.snap && item.anchor === 'tree' && !g.contains(x, y)) return 'Drop it onto the tree branches!';
+  let point = at.point;
+  if (!point && item.kind !== 'strand' && !type.snap) {
+    point = item.anchor === 'floor' ? hitFloor(at.clientX, at.clientY) : hitTree(at.clientX, at.clientY)?.point;
+    if (!point) return item.anchor === 'floor' ? 'Put that on the floor!' : 'Drop it onto the tree branches!';
+  }
   checkpoint();
   state.nextId++;
+  if (item.kind === 'strand') { item.mode = 'spiral'; item.points = []; }
   if (type.unique) state.items = state.items.filter((i) => !(i.cat === type.category && typeOf(i)?.unique && typeOf(i)?.snap === type.snap));
-  setItemPos(item, x, y);
+  if (point) setFromWorld(item, point);
   state.items.push(item);
   select(item.id);
   emit('items');
   return item;
 }
 
-/** Random sensible spot for click-to-place: on the foliage, or on the floor beside the tree. */
-export function randomTreePoint(type) {
+/** Random sensible spot, for click-to-place: on the side of the tree facing the camera, or on the floor in front. */
+export function randomPoint(type) {
   const g = getGeom();
+  const facing = Math.atan2(camera.position.x, camera.position.z);
   if (type?.anchor === 'floor') {
-    const side = Math.random() < 0.5 ? -1 : 1;
-    return { x: g.cx + side * (g.width * 0.25 + Math.random() * 140), y: g.floorY + 15 + Math.random() * 60 };
+    const a = facing + (Math.random() - 0.5) * 2.2, d = g.maxRadius + 0.15 + Math.random() * 0.45;
+    return { point: new THREE.Vector3(Math.sin(a) * d, 0, Math.cos(a) * d) };
   }
-  for (let i = 0; i < 200; i++) {
-    const v = 0.15 + Math.random() * 0.8, hw = g.halfWidthAt(v) * 0.8;
-    const x = g.cx + (Math.random() * 2 - 1) * hw, y = g.topY + v * g.height;
-    if (g.contains(x, y)) return { x, y };
-  }
-  return { x: g.cx, y: g.topY + g.height * 0.6 };
+  const v = 0.15 + Math.random() * 0.8, a = facing + (Math.random() - 0.5) * 2.4, r = g.radiusAt(v);
+  return { point: new THREE.Vector3(Math.sin(a) * r, yOfV(g, v), Math.cos(a) * r) };
 }
 
 export function deleteSelected() {
@@ -159,294 +286,213 @@ export function duplicateSelected() {
   checkpoint();
   const copy = structuredClone(it);
   copy.id = state.nextId++;
-  if (copy.kind === 'point' && !typeOf(copy)?.snap) {
-    const p = itemPos(it);
-    const nx = p.x + 30, ny = p.y + 20;
-    setItemPos(copy, copy.anchor === 'tree' && !getGeom().contains(nx, ny) ? p.x - 30 : nx, ny);
-  }
+  if (copy.anchor === 'tree' && copy.kind === 'point') { copy.a += 0.35; copy.v = Math.min(1, copy.v + 0.04); }
+  else if (copy.anchor === 'floor') { copy.x += 0.3; }
   state.items.push(copy);
   select(copy.id);
   emit('items');
 }
 
-export function bringToFront() {
-  const it = selected();
-  if (!it) return;
-  checkpoint();
-  state.items = [...state.items.filter((i) => i !== it), it];
-  emit('items');
+// ---------- raycasting ----------
+const ndc = new THREE.Vector2();
+function setRay(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
 }
-
-// ---------- hit testing ----------
-function hitItem(x, y) {
-  for (let i = state.items.length - 1; i >= 0; i--) {
-    const it = state.items[i];
-    if (it.kind === 'strand') {
-      if (resample(strandPath(it), 6).some((p) => Math.hypot(p.x - x, p.y - y) < 12)) return it;
-    } else {
-      const p = itemPos(it);
-      if (Math.hypot(p.x - x, p.y - y) < it.size * it.scale * 1.1 + 4) return it;
-    }
+function hitTree(cx, cy) {
+  setRay(cx, cy);
+  const g = getGeom();
+  return raycaster.intersectObject(g.hitMesh, true)[0] || null;
+}
+function hitFloor(cx, cy) {
+  setRay(cx, cy);
+  const p = new THREE.Vector3();
+  return raycaster.ray.intersectPlane(floorPlane, p) ? p : null;
+}
+function hitItem(cx, cy) {
+  setRay(cx, cy);
+  for (const h of raycaster.intersectObject(itemRoot, true)) {
+    if (h.object.isSprite && h.object.material.opacity === 0) continue;
+    let o = h.object;
+    while (o && o.userData.itemId == null) o = o.parent;
+    if (o) return state.items.find((i) => i.id === o.userData.itemId) || null;
   }
   return null;
 }
-const hitSpot = (x, y) => ROOM_SPOTS.find((s) => x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) || null;
-
-function handles(it) {
-  const p = itemPos(it), r = it.size * it.scale + 14;
-  return {
-    rotate: { x: p.x + Math.sin(it.rot) * r, y: p.y - Math.cos(it.rot) * r },
-    scale: { x: p.x + Math.cos(Math.PI / 4 + it.rot) * r, y: p.y + Math.sin(Math.PI / 4 + it.rot) * r },
-  };
+function hitSpot(cx, cy) {
+  if (!room) return null;
+  setRay(cx, cy);
+  let best = null;
+  for (const s of ROOM_SPOTS) {
+    const obj = room.spots[s.id];
+    if (!obj) continue;
+    const h = raycaster.intersectObject(obj, true)[0];
+    if (h && (!best || h.distance < best.d)) best = { s, d: h.distance };
+  }
+  return best?.s ?? null;
 }
 
-// ---------- coordinate transforms ----------
-export function toScene(clientX, clientY) {
-  const r = canvas.getBoundingClientRect();
-  return { x: (clientX - r.left - view.ox) / view.scale, y: (clientY - r.top - view.oy) / view.scale };
-}
-export function toClient(x, y) {
-  const r = canvas.getBoundingClientRect();
-  return { x: r.left + view.ox + x * view.scale, y: r.top + view.oy + y * view.scale };
+// ---------- coordinate helpers ----------
+export function toClient(v3) {
+  const p = v3.clone().project(camera), r = canvas.getBoundingClientRect();
+  return { x: r.left + (p.x + 1) / 2 * r.width, y: r.top + (1 - p.y) / 2 * r.height };
 }
 
-// ---------- rendering ----------
+// ---------- camera ----------
+// Per-phase framing. Positions are relative to the tree's mid-height / size so it always fits.
+let camGoal = null;
+function phaseCamera() {
+  const g = getGeom(), mid = (g.topY + 0.1) / 2, h = g.topY + 0.25;
+  if (ui.phase === 'find') return { pos: new THREE.Vector3(0.4, 2.2, 6.2), target: new THREE.Vector3(0, 1.25, -0.6) };
+  const fullH = canvas.clientHeight, freeH = fullH - 64 - (ui.phase === 'decorate' ? 175 : 0);
+  const d = Math.max(h, g.maxRadius * 2.2) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.08 * (fullH / freeH);
+  const dir = camera.position.clone().sub(controls.target).setY(0);
+  if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1);
+  dir.normalize();
+  return { pos: new THREE.Vector3(dir.x * d, mid + 0.25, dir.z * d), target: new THREE.Vector3(0, mid, 0) };
+}
+export function focusCamera() { camGoal = phaseCamera(); }
+
+/** Shift the projection so the scene centres in the screen area not covered by the side panel / tray. */
+function applyViewOffset() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const side = w > 900 ? 310 : 250, top = 64, bottom = ui.phase === 'decorate' ? 175 : 0;
+  const cx = side + (w - side) / 2, cy = top + (h - top - bottom) / 2;
+  camera.setViewOffset(w, h, -(cx - w / 2), -(cy - h / 2), w, h);
+}
+
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(canvas.clientWidth * dpr); canvas.height = Math.round(canvas.clientHeight * dpr);
-  view.dpr = dpr;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.setSize(w, h, false);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(w, h);
+  camera.aspect = w / h;
+  applyViewOffset();
+  camera.updateProjectionMatrix();
 }
 
-// Per-phase camera: fit the interesting part of the scene into the screen area not covered by panels.
-const FOCUS = { tree: [330, 60, 1270, 900], find: [0, 0, 1600, 1000], decorate: [400, 70, 1200, 885] };
-function targetView() {
-  const w = canvas.clientWidth, h = canvas.clientHeight, side = w > 900 ? 310 : 250;
-  const free = ui.phase === 'find' ? [side, 64, w, h] : ui.phase === 'decorate' ? [side, 64, w - 10, h - 180] : [side, 64, w, h];
-  const [fx0, fyTop, fx1, fy1] = FOCUS[ui.phase];
-  const fy0 = ui.phase === 'find' ? fyTop : Math.min(fyTop, getGeom().topY - 80); // keep the tip + topper in frame
-  const fw = free[2] - free[0], fh = free[3] - free[1];
-  const scale = ui.phase === 'find' ? Math.max(w / SCENE.w, h / SCENE.h) * 0.98 : Math.min(fw / (fx1 - fx0), fh / (fy1 - fy0));
-  const cx = ui.phase === 'find' ? w / 2 + side / 2 - 40 : free[0] + fw / 2, cy = free[1] + fh / 2;
-  let ox = cx - ((fx0 + fx1) / 2) * scale;
-  if (ui.phase === 'find') ox = Math.max(w - 1530 * scale, Math.min(side - 170 * scale, ox)); // keep the hiding spots on screen
-  return { scale, ox, oy: cy - ((fy0 + fy1) / 2) * scale };
-}
-function updateView(dt) {
-  const tv = targetView(), k = view.init ? Math.min(1, dt * 5) : 1;
-  for (const key of ['scale', 'ox', 'oy']) view[key] += (tv[key] - view[key]) * k;
-  view.init = true;
-}
-
-function drawPoint(it, env) {
-  const type = typeOf(it);
-  if (!type) return;
-  const p = itemPos(it);
-  ctx.save();
-  ctx.translate(p.x, p.y);
-  ctx.rotate(it.rot);
-  ctx.scale(it.scale, it.scale);
-  try { type.draw(ctx, it, env); } catch (e) { console.error(e); }
-  ctx.restore();
-}
-function drawStrand(it, env) {
-  const type = typeOf(it);
-  if (!type) return;
-  ctx.save();
-  try { type.draw(ctx, it, env); } catch (e) { console.error(e); }
-  ctx.restore();
-}
-
+// ---------- render ----------
+let lastPhase = null;
 export function render() {
-  const now = performance.now(), t = (now - t0) / 1000, dt = Math.min(0.1, t - lastT);
-  lastT = t;
+  const dt = Math.min(0.1, clock.getDelta()), t = clock.elapsedTime;
   ui.darkAmt += ((state.dark ? 1 : 0) - ui.darkAmt) * Math.min(1, dt * 4);
-  updateView(dt);
-  const g = getGeom();
-  const env = {
-    t, dt, dark: ui.darkAmt, tree: state.tree, geom: g, pass: 'front', phase: ui.phase,
-    selected: ui.selectedId, getImage, strandPath, resample,
-    spots: state.spots, hoverSpot: ui.hoverSpot,
-    nextSpot: ROOM_SPOTS.find((s) => !state.spots[s.id])?.id ?? null,
-  };
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#1a0f0a';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.setTransform(view.dpr * view.scale, 0, 0, view.dpr * view.scale, view.dpr * view.ox, view.dpr * view.oy);
-
-  const items = state.items;
-  const isUnder = (i) => typeOf(i)?.layer === 'under';
-  drawRoom(ctx, env);
-  for (const it of items) if (isUnder(it)) (it.kind === 'strand' ? drawStrand : drawPoint)(it, env);
-  ctx.save(); drawTree(ctx, state.tree, env); ctx.restore();
-  env.pass = 'back';
-  for (const it of items) if (it.kind === 'strand' && !isUnder(it)) drawStrand(it, env);
-  env.pass = 'front';
-  for (const it of items) if (it.kind !== 'strand' && !isUnder(it)) drawPoint(it, env);
-  for (const it of items) if (it.kind === 'strand' && !isUnder(it)) drawStrand(it, env);
-
-  if (ui.darkAmt > 0.01) {
-    ctx.fillStyle = `rgba(6, 8, 28, ${0.74 * ui.darkAmt})`;
-    ctx.fillRect(-800, -600, 3200, 2200);
-    env.pass = 'glow';
-    ctx.save(); drawRoomGlow?.(ctx, env); ctx.restore();
-    const lit = items.filter((i) => i.cat === 'lights').length;
-    if (lit) { // warm pool of light the decorated tree throws onto the floor
-      const r = g.width * 0.9, a = Math.min(0.35, 0.12 + lit * 0.06) * ui.darkAmt;
-      const grd = ctx.createRadialGradient(g.cx, g.floorY, 0, g.cx, g.floorY, r);
-      grd.addColorStop(0, `rgba(255, 190, 110, ${a})`);
-      grd.addColorStop(1, 'rgba(255, 190, 110, 0)');
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.translate(g.cx, g.floorY); ctx.scale(1, 0.35); ctx.translate(-g.cx, -g.floorY);
-      ctx.fillStyle = grd;
-      ctx.fillRect(g.cx - r, g.floorY - r, r * 2, r * 2);
-      ctx.restore();
-    }
-    for (const it of items) if (typeOf(it)?.glow) (it.kind === 'strand' ? drawStrand : drawPoint)(it, env);
+  Object.assign(env, {
+    t, dt, dark: ui.darkAmt, tree: state.tree, phase: ui.phase, selected: ui.selectedId,
+    spots: state.spots, hoverSpot: ui.hoverSpot, nextSpot: ROOM_SPOTS.find((s) => !state.spots[s.id])?.id ?? null,
+  });
+  env.geom = getGeom();
+  if (ui.phase !== lastPhase) { lastPhase = ui.phase; applyViewOffset(); camera.updateProjectionMatrix(); focusCamera(); }
+  if (camGoal) {
+    const k = Math.min(1, dt * 3.5);
+    camera.position.lerp(camGoal.pos, k);
+    controls.target.lerp(camGoal.target, k);
+    if (camera.position.distanceTo(camGoal.pos) < 0.01) camGoal = null;
   }
-  env.pass = 'front';
-  if (!ui.hideUI) {
-    ctx.save(); drawSpots(ctx, env); ctx.restore();
-    drawSelection(env);
-    if (drag?.mode === 'path') drawPathPreview();
-  }
+  controls.update();
+  try { room?.update(env); } catch (e) { console.error(e); }
+  try { treeObj?.update?.(env); } catch (e) { console.error(e); }
+  syncItems();
+  updateSelection();
+  bloom.strength = 0.25 + 0.85 * ui.darkAmt;
+  composer.render(dt);
 }
 
-function drawSelection(env) {
+function updateSelection() {
+  for (const c of cache.values()) if (c.hit) c.hit.material.visible = !ui.hideUI && c.item?.id === ui.selectedId;
   const it = selected();
-  if (!it) return;
-  ctx.save();
-  ctx.setLineDash([6, 5]);
-  ctx.lineDashOffset = -env.t * 20;
-  ctx.strokeStyle = '#ffe9a8';
-  ctx.lineWidth = 2;
-  if (it.kind === 'strand') {
-    const pts = strandPath(it);
-    ctx.globalAlpha = 0.55;
-    ctx.beginPath();
-    pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-    ctx.stroke();
-  } else {
-    const p = itemPos(it), r = it.size * it.scale + 6;
-    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.stroke();
-    ctx.setLineDash([]);
-    const h = handles(it);
-    for (const [k, hp] of Object.entries(h)) {
-      ctx.fillStyle = k === 'rotate' ? '#7fd1ff' : '#ffd34d';
-      ctx.beginPath(); ctx.arc(hp.x, hp.y, 7, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#3b2a1a'; ctx.stroke();
-    }
-  }
-  ctx.restore();
-}
-
-function drawPathPreview() {
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255,240,180,0.9)';
-  ctx.lineWidth = 3;
-  ctx.setLineDash([4, 6]);
-  ctx.beginPath();
-  drag.points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-  ctx.stroke();
-  ctx.restore();
+  const c = it && cache.get(it.id);
+  if (!c || it.kind === 'strand' || ui.hideUI) { if (selBox) selBox.visible = false; return; }
+  if (!selBox) { selBox = new THREE.BoxHelper(c.wrapper, 0xffe08a); selBox.material.depthTest = false; selBox.renderOrder = 999; scene.add(selBox); }
+  selBox.visible = true;
+  selBox.setFromObject(c.wrapper);
 }
 
 // ---------- canvas input ----------
 let drag = null;
 let onSpotClick = () => {};
 let toast = () => {};
+let wheelBurst = 0;
 
 function pointerDown(e) {
   if (e.button !== 0) return;
-  const { x, y } = toScene(e.clientX, e.clientY);
-  const it = selected();
   if (ui.drawPathFor) {
-    drag = { mode: 'path', points: [{ x, y }] };
+    const h = hitTree(e.clientX, e.clientY);
+    drag = { mode: 'path', points: h ? [h.point] : [] };
+    controls.enabled = false;
     canvas.setPointerCapture(e.pointerId);
     return;
   }
-  if (it && it.kind !== 'strand') {
-    const h = handles(it);
-    for (const k of ['rotate', 'scale']) {
-      if (Math.hypot(h[k].x - x, h[k].y - y) < 11) {
-        drag = { mode: k, item: it, moved: false };
-        canvas.setPointerCapture(e.pointerId);
-        return;
-      }
-    }
+  if (ui.phase === 'find') {
+    const spot = hitSpot(e.clientX, e.clientY);
+    if (spot) { controls.enabled = false; drag = { mode: 'none' }; onSpotClick(spot); }
+    return; // otherwise orbit
   }
-  const hit = ui.phase === 'find' ? null : hitItem(x, y);
+  const hit = hitItem(e.clientX, e.clientY);
   if (hit) {
     select(hit.id);
-    if (hit.kind !== 'strand' && !typeOf(hit)?.snap) {
-      const p = itemPos(hit);
-      drag = { mode: 'move', item: hit, dx: p.x - x, dy: p.y - y, start: { ...p }, moved: false };
-      canvas.setPointerCapture(e.pointerId);
-    }
+    controls.enabled = false; // the press belongs to the item, not to orbiting
+    canvas.setPointerCapture(e.pointerId);
+    drag = hit.kind !== 'strand' && !typeOf(hit)?.snap ? { mode: 'move', item: hit, start: structuredClone(hit), moved: false } : { mode: 'none' };
     return;
   }
-  const spot = ui.phase === 'find' ? hitSpot(x, y) : null;
-  if (spot) { onSpotClick(spot); return; }
-  select(null);
+  drag = { mode: 'orbit', x: e.clientX, y: e.clientY };
 }
 
 function pointerMove(e) {
-  const { x, y } = toScene(e.clientX, e.clientY);
-  if (!drag) {
-    const spot = ui.phase === 'find' ? hitSpot(x, y) : null;
-    ui.hoverSpot = spot?.id ?? null;
-    const it = ui.phase === 'find' ? null : hitItem(x, y);
-    canvas.style.cursor = ui.drawPathFor ? 'crosshair' : it ? 'grab' : spot ? 'pointer' : 'default';
+  if (!drag || drag.mode === 'orbit') {
+    if (ui.phase === 'find') {
+      const spot = hitSpot(e.clientX, e.clientY);
+      ui.hoverSpot = spot?.id ?? null;
+      canvas.style.cursor = spot ? 'pointer' : 'grab';
+    } else if (!drag) {
+      canvas.style.cursor = ui.drawPathFor ? 'crosshair' : hitItem(e.clientX, e.clientY) ? 'pointer' : 'grab';
+    }
     return;
   }
-  const it = drag.item;
   if (drag.mode === 'path') {
+    const h = hitTree(e.clientX, e.clientY);
     const last = drag.points[drag.points.length - 1];
-    if (Math.hypot(last.x - x, last.y - y) > 6) drag.points.push({ x, y });
+    if (h && (!last || last.distanceTo(h.point) > 0.03)) drag.points.push(h.point);
   } else if (drag.mode === 'move') {
+    const it = drag.item;
+    const p = it.anchor === 'floor' ? hitFloor(e.clientX, e.clientY) : hitTree(e.clientX, e.clientY)?.point;
+    if (!p) return;
     if (!drag.moved) { checkpoint(); drag.moved = true; }
-    setItemPos(it, x + drag.dx, y + drag.dy);
+    setFromWorld(it, p);
     canvas.style.cursor = 'grabbing';
-  } else {
-    if (!drag.moved) { checkpoint(); drag.moved = true; }
-    const p = itemPos(it);
-    if (drag.mode === 'rotate') it.rot = Math.atan2(x - p.x, -(y - p.y));
-    else it.scale = Math.max(0.3, Math.min(4, (Math.hypot(x - p.x, y - p.y) - 14) / it.size));
-    emit('transform');
   }
 }
 
-function pointerUp() {
-  if (!drag) return;
+function pointerUp(e) {
+  controls.enabled = true;
   const d = drag;
   drag = null;
+  if (!d) return;
+  if (d.mode === 'orbit') {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4 && ui.phase !== 'find') select(null); // plain click on empty space
+    return;
+  }
   if (d.mode === 'path') {
     const it = selected();
     if (it && d.points.length > 2) {
       checkpoint();
       const g = getGeom();
       it.mode = 'path';
-      it.points = d.points.map((p) => ({ u: (p.x - g.cx) / (g.width / 2), v: (p.y - g.topY) / g.height }));
+      it.points = d.points.map((p) => ({ v: vOfY(g, p.y), a: Math.atan2(p.x, p.z) }));
       toast('Strand redrawn along your path ✨');
     }
     ui.drawPathFor = null;
-    emit('items');
-  } else if (d.mode === 'move' && d.moved) {
-    const p = itemPos(d.item);
-    if (d.item.anchor === 'tree' && !getGeom().contains(p.x, p.y)) {
-      setItemPos(d.item, d.start.x, d.start.y);
-      dropCheckpoint();
-      toast('That has to hang on the tree!');
-    }
-    emit('items');
-  } else emit('items');
+  }
+  emit('items');
 }
 
-let wheelBurst = 0;
 function wheel(e) {
   const it = selected();
-  if (!it || it.kind === 'strand') return;
+  if (!it || it.kind === 'strand' || hitItem(e.clientX, e.clientY) !== it) return; // otherwise orbit-zoom
   e.preventDefault();
+  e.stopImmediatePropagation();
   if (!wheelBurst) checkpoint(); // one undo step per burst of wheel ticks
   clearTimeout(wheelBurst);
   wheelBurst = setTimeout(() => (wheelBurst = 0), 400);
@@ -456,28 +502,69 @@ function wheel(e) {
 
 export function initEngine(el, hooks) {
   canvas = el;
-  ctx = canvas.getContext('2d');
   onSpotClick = hooks.onSpotClick;
   toast = hooks.toast;
-  resize();
-  window.addEventListener('resize', resize);
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color('#1a0f0a');
+  camera = new THREE.PerspectiveCamera(42, 1, 0.05, 60);
+  camera.position.set(0, 1.4, 4.4);
+  // our listeners first, so a press on a decoration can switch orbiting off before OrbitControls sees it
   canvas.addEventListener('pointerdown', pointerDown);
   canvas.addEventListener('pointermove', pointerMove);
   canvas.addEventListener('pointerup', pointerUp);
   canvas.addEventListener('pointercancel', pointerUp);
   canvas.addEventListener('wheel', wheel, { passive: false });
+  controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.enablePan = false;
+  controls.minDistance = 1.2;
+  controls.maxDistance = 9;
+  controls.maxPolarAngle = Math.PI * 0.52;
+  controls.minPolarAngle = Math.PI * 0.15;
+  controls.target.set(0, 1.1, 0);
+  controls.addEventListener('start', () => { camGoal = null; });
+  composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.55, 0.82);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  env = { three: THREE, camera, scene, renderer, getImage, strandPath, resample, t: 0, dt: 0, dark: 0 };
+  room = buildRoom(env);
+  scene.add(room.group);
+  scene.add(itemRoot);
+  resize();
+  window.addEventListener('resize', resize);
   let lastErr = 0;
   const loop = () => {
     requestAnimationFrame(loop); // schedule first so one bad frame can't stop the game
-    try { render(); } catch (e) { if (performance.now() - lastErr > 5000) { lastErr = performance.now(); console.error(e); } }
+    try { render(); } catch (err) { if (performance.now() - lastErr > 5000) { lastErr = performance.now(); console.error(err); } }
   };
   loop();
 }
 
 export function screenshot() {
   ui.hideUI = true;
-  render();
+  updateSelection();
+  composer.render(0);
   const url = canvas.toDataURL('image/png');
   ui.hideUI = false;
   return url;
 }
+
+/** Test/debug helper: screen position of a point on the tree surface (v 0 tip..1 base, angle offset from the camera side). */
+export function treeScreenPoint(v, da = 0, r = 0.9) {
+  const g = getGeom(), a = Math.atan2(camera.position.x, camera.position.z) + da, rad = g.radiusAt(v) * r;
+  return toClient(new THREE.Vector3(Math.sin(a) * rad, yOfV(g, v), Math.cos(a) * rad));
+}
+export function spotScreenPoint(id) {
+  const obj = room.spots[id], box = new THREE.Box3().setFromObject(obj);
+  return toClient(box.getCenter(new THREE.Vector3()));
+}
+export const floorScreenPoint = (x, z) => toClient(new THREE.Vector3(x, 0, z));
+export const isCameraSettled = () => !camGoal;

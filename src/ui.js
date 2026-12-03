@@ -1,11 +1,10 @@
 import { state, CATEGORIES, checkpoint, undo, reset, save, load, hasSave } from './state.js';
 import { catalog } from './catalog.js';
-import { TREE_TYPES, POTS } from './scene/tree.js';
-import { ROOM_SPOTS } from './scene/room.js';
+import { TREE_TYPES, POTS } from './scene/tree3d.js';
+import { ROOM_SPOTS } from './scene/room3d.js';
 import { openBox } from './ui/boxes.js';
 import {
-  ui, emit, selected, select, placeItem, randomTreePoint, deleteSelected, duplicateSelected,
-  bringToFront, toScene, typeOf, screenshot,
+  ui, emit, selected, select, placeItem, randomPoint, deleteSelected, duplicateSelected, typeOf, screenshot,
 } from './engine.js';
 import { PATTERNS } from './deco/lights.js';
 
@@ -72,7 +71,7 @@ function treePanel() {
   });
   return [
     h('h2', {}, '1 · Choose your tree'),
-    h('p', { class: 'muted' }, 'Pick a tree and shape it — changes show live.'),
+    h('p', { class: 'muted' }, 'Pick a tree and shape it — changes show live. Drag the room to look around.'),
     types,
     slider('Height', 'height', 0.35, 1, 0.01, tr),
     slider('Width', 'width', 0.35, 1, 0.01, tr),
@@ -114,8 +113,9 @@ function decoratePanel() {
     h('h2', {}, '3 · Decorate!'),
     h('p', { class: 'muted' }, 'Drag decorations from the tray onto the tree, or click one to hang it somewhere random.'),
     h('ul', { class: 'tips' },
-      h('li', {}, 'Click a decoration to select it; drag to move.'),
-      h('li', {}, 'Blue handle rotates, yellow handle resizes (or use the mouse wheel).'),
+      h('li', {}, 'Drag empty space to walk around the tree, scroll to zoom.'),
+      h('li', {}, 'Click a decoration to select it; drag it to move it round the tree.'),
+      h('li', {}, 'Resize with the mouse wheel over it, or the Size / Rotation sliders.'),
       h('li', {}, 'Lights & garlands spiral around the tree — select one to change its pattern or draw your own path.'),
       h('li', {}, 'Del removes, Ctrl+Z undoes.'),
       h('li', {}, 'Turn the room lights off 🌙 to see the lights shine!')),
@@ -191,15 +191,13 @@ function startTrayDrag(e, type) {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
     if (!ghost) { // plain click: hang it somewhere sensible
-      const p = randomTreePoint(type);
-      report(placeItem(type, p.x, p.y), type);
+      report(placeItem(type, randomPoint(type)), type);
       return;
     }
     ghost.remove();
     const target = document.elementFromPoint(ev.clientX, ev.clientY);
     if (target?.id !== 'scene') return;
-    const p = toScene(ev.clientX, ev.clientY);
-    report(placeItem(type, p.x, p.y), type);
+    report(placeItem(type, { clientX: ev.clientX, clientY: ev.clientY }), type);
   };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
@@ -240,7 +238,6 @@ function renderInspector() {
     ...fields,
     h('div', { class: 'row' },
       h('button', { onclick: duplicateSelected, title: 'Duplicate' }, '⧉ Copy'),
-      h('button', { onclick: bringToFront, title: 'Bring to front' }, '⬆ Front'),
       h('button', { class: 'danger', 'data-testid': 'delete', onclick: deleteSelected }, '🗑 Delete')),
   );
   syncTransform();
