@@ -93,3 +93,15 @@ lights should look ON in daylight but really shine at night. Avoid creating many
 `{ t, dt, dark, tree, geom, phase, three: THREE, camera, getImage(url) -> HTMLImageElement|null, strandPath, resample }`
 `image` options store a data URL (≤ 512 px); `getImage` returns `null` until loaded — rebuild-free texture update:
 check in `update3d` and swap in the texture once loaded.
+
+## Group photo (`src/scene/people3d.js`)
+
+`buildPeople()` → `{ group, set(faces, poseIdx), count, update(camera, geom) }`. Up to 4 flat cardboard standees
+(one canvas-textured plane each, face photo clipped into the head) that stand either side of the tree on the
+camera's side; `GROUP_POSES` are 5 group poses everyone does together. The engine exposes `setPeople` /
+`peopleCount`; the UI's photo strip (camera button) owns the faces, kept in memory only (never saved).
+The UI crops each upload to a square face (`defaultCrop` guesses where the face sits; the face editor lets you drag
+and zoom it) and hands `setPeople` those square canvases, not the raw photos.
+On portrait screens (`compact`, aspect < 0.9) they stand in one centred row in front of the tree instead, since a
+side-by-side line can't fit in the room. While people are shown the engine frames the whole group (`groupHalfWidth`),
+drops the side-panel view offset and keeps the strip's height free at the bottom.

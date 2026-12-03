@@ -6,8 +6,9 @@ import { openBox } from './ui/boxes.js';
 import { ico, HOLLY } from './ui/icons.js';
 import { jingles } from './ui/jingles.js';
 import {
-  ui, emit, selected, select, placeItem, randomPoint, deleteSelected, duplicateSelected, typeOf, screenshot,
+  ui, emit, selected, select, placeItem, randomPoint, deleteSelected, duplicateSelected, typeOf, screenshot, setPeople,
 } from './engine.js';
+import { GROUP_POSES } from './scene/people3d.js';
 import { PATTERNS } from './deco/lights.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -410,6 +411,111 @@ function downscale(file) {
   });
 }
 
+// ---------- group photo ----------
+// Faces live only in memory (not saved): four photos would blow the localStorage quota.
+// Each face = { img (the upload), crop: { x, y, s } (square, image px: centre + side), cut (square canvas of the crop) }.
+const photo = { faces: [null, null, null, null], pose: 0 };
+const syncPeople = () => setPeople(photo.faces.filter(Boolean).map((f) => f.cut), photo.pose);
+const FACE_PX = 256;
+
+/** Where a face usually is: portraits are head-and-shoulders with the face in the upper third, so zoom in there.
+ *  Square photos are mostly already-cropped headshots; landscapes put the face mid-frame. */
+function defaultCrop(img) {
+  const w = img.naturalWidth, h = img.naturalHeight, m = Math.min(w, h), r = h / w;
+  const s = m * (r > 1.15 ? 0.62 : r > 0.95 ? 0.8 : 0.6), y = h * (r > 1.15 ? 0.3 : r > 0.95 ? 0.45 : 0.42);
+  return clampCrop(img, { x: w / 2, y, s });
+}
+function clampCrop(img, c) {
+  const w = img.naturalWidth, h = img.naturalHeight, s = Math.min(Math.max(c.s, Math.min(w, h) / 5), Math.min(w, h));
+  return { s, x: Math.min(Math.max(c.x, s / 2), w - s / 2), y: Math.min(Math.max(c.y, s / 2), h - s / 2) };
+}
+function drawCrop(canvas, f) {
+  const { x, y, s } = f.crop, ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(f.img, x - s / 2, y - s / 2, s, s, 0, 0, canvas.width, canvas.height);
+}
+function recut(f) {
+  f.cut ||= Object.assign(document.createElement('canvas'), { width: FACE_PX, height: FACE_PX });
+  drawCrop(f.cut, f);
+  f.thumb = f.cut.toDataURL('image/jpeg', 0.85);
+}
+
+/** Drag to move the photo, slider / wheel / pinch to zoom; the circle is exactly what goes on the standee's head. */
+function faceEditor(slot) {
+  const f = photo.faces[slot], root = $('#modal-root');
+  const view = h('canvas', { class: 'fe-view', width: 480, height: 480, 'data-testid': 'face-crop', 'aria-label': 'Drag to move the photo' });
+  const m = Math.min(f.img.naturalWidth, f.img.naturalHeight);
+  const zoom = h('input', { type: 'range', min: '1', max: '5', step: '0.01', value: String(m / f.crop.s), 'aria-label': 'Zoom', 'data-testid': 'face-zoom' });
+  const draw = () => drawCrop(view, f);
+  const set = (c) => { f.crop = clampCrop(f.img, c); zoom.value = String(m / f.crop.s); draw(); };
+  zoom.addEventListener('input', () => set({ ...f.crop, s: m / +zoom.value }));
+  view.addEventListener('wheel', (e) => { e.preventDefault(); set({ ...f.crop, s: f.crop.s * Math.exp(e.deltaY * 0.0015) }); }, { passive: false });
+  const pts = new Map(); let last = null;
+  const spread = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  view.addEventListener('pointerdown', (e) => { view.setPointerCapture(e.pointerId); pts.set(e.pointerId, e); last = pts.size === 2 ? spread() : null; });
+  view.addEventListener('pointermove', (e) => {
+    const prev = pts.get(e.pointerId); if (!prev) return;
+    pts.set(e.pointerId, e);
+    const k = f.crop.s / view.clientWidth; // image px per screen px
+    if (pts.size === 2) { const d = spread(); set({ ...f.crop, s: f.crop.s * (last / d) }); last = d; }
+    else set({ ...f.crop, x: f.crop.x - (e.clientX - prev.clientX) * k, y: f.crop.y - (e.clientY - prev.clientY) * k });
+  });
+  const up = (e) => { pts.delete(e.pointerId); last = null; };
+  view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
+  const done = () => { root.replaceChildren(); recut(f); syncPeople(); renderPhoto(); };
+  const ok = h('button', { class: 'primary', 'data-testid': 'face-done', onclick: done }, 'Done');
+  const change = h('button', { onclick: () => { root.replaceChildren(); pickFace(slot); } }, 'Change photo');
+  root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'fe-title',
+    onkeydown: (e) => { if (e.key === 'Escape' || e.key === 'Enter') done(); } },
+  h('div', { class: 'face-editor panel' },
+    h('h2', { id: 'fe-title' }, 'Fit the face in the circle'),
+    h('div', { class: 'fe-frame' }, view),
+    h('label', { class: 'fe-zoom' }, h('span', { 'aria-hidden': 'true' }, '−'), zoom, h('span', { 'aria-hidden': 'true' }, '+')),
+    h('div', { class: 'fe-actions' }, change, ok))));
+  draw();
+  ok.focus();
+}
+let pickFace = () => {};
+
+function togglePhoto(on = !document.body.hasAttribute('data-photo')) {
+  document.body.toggleAttribute('data-photo', on);
+  $('[data-testid=screenshot]').setAttribute('aria-pressed', String(on));
+  if (on) { select(null); renderPhoto(); syncPeople(); } else { $('#photo')?.remove(); setPeople([], 0); }
+}
+
+async function addFace(slot, file) {
+  try {
+    const img = new Image();
+    img.src = await downscale(file);
+    await img.decode();
+    const f = { img, crop: defaultCrop(img) };
+    recut(f);
+    photo.faces[slot] = f;
+    syncPeople(); renderPhoto();
+    faceEditor(slot);
+  } catch { toast('Could not read that image'); }
+}
+
+function renderPhoto() {
+  const file = h('input', { type: 'file', accept: 'image/*', class: 'visually-hidden', 'data-testid': 'face-file',
+    onchange: (e) => { const f = e.target.files[0]; if (f) addFace(+file.dataset.slot, f); e.target.value = ''; } });
+  const pick = pickFace = (slot) => { file.dataset.slot = slot; file.click(); };
+  const cups = photo.faces.map((f, i) => h('div', { class: 'ph-slot' },
+    h('button', { class: 'ph-cup' + (f ? '' : ' empty'), 'data-testid': 'face-' + i, 'aria-label': f ? `Adjust face ${i + 1}` : `Add face ${i + 1}`, onclick: () => (f ? faceEditor(i) : pick(i)) },
+      f ? h('img', { src: f.thumb, alt: '' }) : '+'),
+    f ? h('button', { class: 'ph-x', 'aria-label': `Remove face ${i + 1}`, onclick: () => { photo.faces[i] = null; syncPeople(); renderPhoto(); } }, '×') : null));
+  const setPose = (p) => { photo.pose = p; syncPeople(); renderPhoto(); };
+  const poses = GROUP_POSES.map((p, i) => h('button', { class: 'ph-pose', 'aria-pressed': String(i === photo.pose), onclick: () => setPose(i) }, p.name));
+  const dice = h('button', { class: 'ph-pose', title: 'Random pose', 'aria-label': 'Random pose', 'data-testid': 'pose-random',
+    onclick: () => setPose((photo.pose + 1 + Math.floor(Math.random() * (GROUP_POSES.length - 1))) % GROUP_POSES.length) }, '🎲');
+  const shutter = h('button', { class: 'ph-shutter', title: 'Take photo', 'aria-label': 'Take photo', 'data-testid': 'shutter',
+    onclick: () => { const a = h('a', { href: screenshot(), download: 'my-christmas-tree.png' }); document.body.append(a); a.click(); a.remove(); } });
+  const close = h('button', { class: 'ph-close', 'aria-label': 'Close photo mode', onclick: () => togglePhoto(false) }, '×');
+  const el = h('div', { id: 'photo', class: 'panel' }, h('div', { class: 'ph-faces' }, cups), h('div', { class: 'ph-poses' }, poses, dice), shutter, close, file);
+  const old = $('#photo');
+  if (old) old.replaceWith(el); else document.body.append(el);
+}
+
 // ---------- spot discovery ----------
 let opening = false;
 export async function onSpotClick(spot) {
@@ -455,7 +561,7 @@ export function initUI() {
     h('button', { title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, ico('undo')), sep(),
     h('button', { title: 'Save to this browser', 'aria-label': 'Save', onclick: () => toast(save() ? 'Saved' : 'Could not save (storage full?)') }, ico('save')),
     h('button', { title: 'Load saved tree', 'aria-label': 'Load', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded'); } else toast('No save found'); } }, ico('load')),
-    h('button', { title: 'Download a photo (PNG)', 'aria-label': 'Photo', 'data-testid': 'screenshot', onclick: () => { const a = h('a', { href: screenshot(), download: 'my-christmas-tree.png' }); document.body.append(a); a.click(); a.remove(); } }, ico('photo')), sep(),
+    h('button', { title: 'Group photo by the tree', 'aria-label': 'Photo', 'data-testid': 'screenshot', onclick: () => togglePhoto() }, ico('photo')), sep(),
     h('button', { title: 'Start over', 'aria-label': 'Reset', onclick: () => { if (confirm('Take everything off the tree and start over? (Found boxes stay unlocked.)')) { reset(); refreshAll(); setPhase('tree'); } } }, ico('reset')),
   );
   syncNight();
