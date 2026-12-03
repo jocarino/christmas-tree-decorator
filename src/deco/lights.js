@@ -1,5 +1,7 @@
 // Light strands: 20 bulb types × animated patterns. Every pattern is a pure function of
 // (bulb index, count, distance along strand, time, per-bulb hash) — no per-frame randomness.
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -134,6 +136,7 @@ export const PATTERNS = [
   { id: 'flicker', name: 'Candle flicker' },
 ];
 
+const FW_OFF = [0, 0.7];
 // (i, n, s, T, h, seed) -> brightness (1 = fully on; > 1 = white-hot flash)
 const PAT = {
   steady: () => 1,
@@ -156,7 +159,7 @@ const PAT = {
   },
   fireworks: (i, n, s, T, h, seed) => {
     let k = 0.06;
-    for (const off of [0, 0.7]) {
+    for (const off of FW_OFF) {
       const x = (T + off) / 1.4, b = Math.floor(x), age = frac(x), c = hash(seed, b, 99) * n;
       const r = age * Math.max(6, n * 0.16), d = Math.abs(i - c) - r;
       k += Math.exp(-(d * d) / (1.5 + age * 5)) * (1 - age) ** 1.5 * (1 + 0.6 * hash(seed, i, b));
@@ -325,7 +328,7 @@ const STYLES = {
 };
 
 // ---------- layout ----------
-/** Resample used by icons (draw() uses env.resample). Same semantics as the engine's. */
+/** Resample used by icons. Same semantics as the engine's. */
 function resampleLocal(path, spacing) {
   const out = [];
   const total = path[path.length - 1].s;
@@ -513,17 +516,6 @@ function drawBody(ctx, M, type, st, b, sc, t, night = false) { // b.cell: bulbs 
   else { const cell = night ? (b.ncell ??= bodyCell(type.style, st, r, b, true)) : (b.cell ??= bodyCell(type.style, st, r, b)); ctx.drawImage(batlas, (cell % BROW) * BCELL, Math.floor(cell / BROW) * BCELL, BCELL, BCELL, -BOX / BS, -BOY / BS, BCELL / BS, BCELL / BS); }
 }
 
-const cache = new WeakMap(); // item -> { t, L } so the three passes share one layout per frame
-
-function draw(ctx, item, env) {
-  let c = cache.get(item);
-  if (!c || c.t !== env.t) {
-    c = { t: env.t, L: layout(this, item, env.strandPath(item), env.geom, env.resample, env.t * (item.opts.speed ?? 1)) };
-    cache.set(item, c);
-  }
-  render(ctx, this, c.L, env.pass, env.dark, env.t);
-}
-
 function icon(ctx, size, t) {
   const k = (size / 104) * (this.iconK ?? 1.6);
   ctx.save();
@@ -545,11 +537,443 @@ function icon(ctx, size, t) {
   ctx.restore();
 }
 
+
+// =====================================================================================
+// 3D (three.js). Units: metres. One InstancedMesh per bulb part; per-frame colours only.
+// =====================================================================================
+const M_PER_U = 0.0027; // metres per old 2D scene unit (sizes, spacings, and pattern distances)
+const V3 = THREE.Vector3;
+const DOWN = new V3(0, -1, 0), UPV = new V3(0, 1, 0);
+const sharedG = (g) => { g.userData.shared = true; return g; };
+
+// Glow material: diffuse = material colour × the bulb's hue (so unlit bulbs keep their colour by day),
+// emissive = the per-instance / per-vertex colour itself (pushed above 1 → bloom).
+function glowShader(sh) {
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <color_fragment>', `#ifdef USE_COLOR
+      float glowMx = max(max(vColor.r, vColor.g), max(vColor.b, 1e-5));
+      diffuseColor.rgb *= mix(vec3(1.0), vColor / glowMx, GLOW_TINT);
+    #endif`)
+    .replace('#include <emissivemap_fragment>', `#ifdef USE_COLOR
+      totalEmissiveRadiance = vColor;
+    #endif`);
+}
+const matCache = new Map();
+function glowMat(p) {
+  const key = 'g' + JSON.stringify(p);
+  let m = matCache.get(key);
+  if (m) return m;
+  m = new THREE.MeshStandardMaterial({
+    color: p.color ?? '#ffffff', roughness: p.rough ?? 0.35, metalness: 0, flatShading: !!p.flat, vertexColors: !!p.vc,
+    transparent: p.opacity != null, opacity: p.opacity ?? 1, depthWrite: p.opacity == null,
+  });
+  m.defines = { GLOW_TINT: (p.tint ?? 1).toFixed(2) };
+  m.onBeforeCompile = glowShader;
+  m.userData.shared = true;
+  matCache.set(key, m);
+  return m;
+}
+function solidMat(color, rough = 0.6, metal = 0, extra = {}) {
+  const key = 's' + color + rough + metal + JSON.stringify(extra);
+  let m = matCache.get(key);
+  if (!m) { m = new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal, ...extra }); m.userData.shared = true; matCache.set(key, m); }
+  return m;
+}
+
+let haloTex = null;
+function haloTexture() {
+  if (haloTex) return haloTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.15, 'rgba(255,255,255,0.55)'); g.addColorStop(0.4, 'rgba(255,255,255,0.14)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  haloTex = new THREE.CanvasTexture(c);
+  haloTex.userData.shared = true;
+  return haloTex;
+}
+
+// ---------- unit bulb geometry (scaled by the bulb radius r; socket at the origin) ----------
+const lathe = (prof, seg = 12) => new THREE.LatheGeometry(prof.map(([r, y]) => new THREE.Vector2(r, y)), seg);
+const cyl = (r0, r1, h, y, seg = 8) => new THREE.CylinderGeometry(r0, r1, h, seg).translate(0, y, 0);
+const sph = (r, x, y, z, sx = 1, sy = 1, sz = 1, ws = 12, hs = 8) => new THREE.SphereGeometry(r, ws, hs).scale(sx, sy, sz).translate(x, y, z);
+const socketG = (w = 0.84, h = 0.95) => cyl(w / 2, w / 2, h, 0.45 - h / 2);
+function starShape(n, ro, ri) {
+  const s = new THREE.Shape();
+  for (let k = 0; k < n * 2; k++) { const a = (k / (n * 2)) * TAU, rr = k % 2 ? ri : ro; s[k ? 'lineTo' : 'moveTo'](Math.sin(a) * rr, Math.cos(a) * rr); }
+  return s;
+}
+function hollyLeaf() {
+  const s = new THREE.Shape(), N = 7;
+  s.moveTo(0, 0);
+  for (let k = 1; k <= N; k++) { const t = k / N; s.lineTo(1.9 * t, (k % 2 ? 0.55 : 0.32) * Math.sin(Math.PI * t)); }
+  for (let k = N - 1; k >= 1; k--) { const t = k / N; s.lineTo(1.9 * t, -(k % 2 ? 0.55 : 0.32) * Math.sin(Math.PI * t)); }
+  s.lineTo(0, 0);
+  return s;
+}
+function bumpy(g, amt, seed) { // painted-ceramic dimples: small deterministic radial dents
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = 1 - amt * hash(Math.round(x * 50), Math.round(y * 50), Math.round(z * 50) + seed);
+    p.setXYZ(i, x * k, y, z * k);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/**
+ * Per style: parts (geometry + material + glow gain; gain 0 = unlit solid), gc (glow centre, for halos),
+ * frame ('hang' = socket on the wire, bulb pointing down/out; 'up' = standing upright facing out).
+ */
+const STYLE3D = {
+  mini: () => ({ frame: 'hang', gc: [0, -1.5, 0], parts: [
+    { g: socketG(), m: solidMat('#1d4322') },
+    { g: sph(1, 0, -1.45, 0, 0.36, 0.7, 0.36), gain: 1.4, m: glowMat({ tint: 0.3 }) },
+    { g: sph(1, 0, -1.5, 0, 0.62, 1.08, 0.62), gain: 0.45, m: glowMat({ rough: 0.12, opacity: 0.55, tint: 1 }) },
+  ] }),
+  c9: () => ({ frame: 'hang', gc: [0, -1.3, 0], parts: [
+    { g: socketG(0.84, 1.0), m: solidMat('#1d4322') },
+    { g: sph(1, 0, -1.05, 0, 0.16, 0.42, 0.16), gain: 2, m: glowMat({ tint: 0 }) },
+    { g: lathe([[0, -2.85], [0.28, -2.5], [0.56, -2.0], [0.76, -1.45], [0.78, -1.0], [0.62, -0.62], [0.4, -0.42], [0.38, -0.3]], 8),
+      gain: 0.55, m: glowMat({ rough: 0.08, opacity: 0.62, flat: true, tint: 1 }) },
+  ] }),
+  c7: () => ({ frame: 'hang', gc: [0, -1.3, 0], parts: [
+    { g: socketG(0.95, 0.85), m: solidMat('#2a2a2a', 0.5, 0.4) },
+    { g: bumpy(lathe([[0, -2.3], [0.42, -2.08], [0.72, -1.65], [0.84, -1.05], [0.72, -0.6], [0.5, -0.38], [0, -0.36]], 14), 0.07, 3),
+      gain: 0.75, m: glowMat({ rough: 0.85, tint: 1 }) },
+  ] }),
+  dot: () => ({ frame: 'up', gc: [0, 0, 0], parts: [
+    { g: sph(1, 0, 0, 0, 1, 1, 1, 8, 6), gain: 1.6, m: glowMat({ tint: 0.4 }) },
+  ] }),
+  globe: () => ({ frame: 'hang', gc: [0, -1.25, 0], parts: [
+    { g: socketG(0.6, 0.7), m: solidMat('#e8e8e8', 0.4) },
+    { g: sph(0.45, 0, -1.25, 0), gain: 1.6, m: glowMat({ tint: 0.2 }) },
+    { g: sph(1, 0, -1.25, 0, 1, 1, 1, 16, 12), gain: 0.5, m: glowMat({ rough: 0.55, opacity: 0.8, tint: 1 }) },
+  ] }),
+  star: () => ({ frame: 'hang', gc: [0, -1.15, 0], parts: [
+    { g: socketG(0.5, 0.6), m: solidMat('#1d4322') },
+    { g: new THREE.ExtrudeGeometry(starShape(5, 1.2, 0.5), { depth: 0.3, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 1 }).translate(0, -1.2, -0.15),
+      gain: 1.1, m: glowMat({ rough: 0.3, tint: 1 }) },
+  ] }),
+  snowflake: () => {
+    const arms = [sph(0.3, 0, 0, 0)];
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * TAU;
+      arms.push(new THREE.BoxGeometry(0.2, 1.25, 0.16).translate(0, 0.62, 0).rotateZ(a));
+      for (const d of [-0.75, 0.75]) arms.push(new THREE.BoxGeometry(0.15, 0.48, 0.14).translate(0, 0.24, 0).rotateZ(d).translate(0, 0.62, 0).rotateZ(a));
+    }
+    return { frame: 'hang', gc: [0, -1.25, 0], parts: [
+      { g: socketG(0.4, 0.5), m: solidMat('#dfe6ea', 0.4) },
+      { g: mergeGeometries(arms).translate(0, -1.3, 0), gain: 1.1, m: glowMat({ rough: 0.25, tint: 0.7 }) },
+    ] };
+  },
+  candle: () => ({ frame: 'up', gc: [0, 2.45, 0], flame: 2.05, parts: [
+    { g: new THREE.BoxGeometry(1.1, 0.45, 0.7).translate(0, 0.05, 0), m: solidMat('#2b5a2b', 0.5, 0.3) },
+    { g: cyl(0.32, 0.32, 1.85, 1.12, 12), m: solidMat('#f4ecd2', 0.7) },
+    { g: cyl(0.03, 0.03, 0.2, 2.1, 4), m: solidMat('#222222') },
+    { g: lathe([[0, 0], [0.26, 0.15], [0.4, 0.48], [0.3, 0.85], [0.13, 1.12], [0, 1.35]], 10), gain: 1.6, m: glowMat({ tint: 0.5 }), flame: true },
+  ] }),
+  bubble: () => ({ frame: 'up', gc: [0, 2.3, 0], bubbles: true, parts: [
+    { g: mergeGeometries([cyl(0.45, 0.75, 1.1, 0), cyl(0.3, 0.32, 0.25, 4.2)]), gain: 0.35, m: glowMat({ rough: 0.5, tint: 1 }) },
+    { g: cyl(0.3, 0.3, 3.7, 2.35, 10), gain: 0.85, m: glowMat({ rough: 0.1, opacity: 0.75, tint: 1 }) },
+  ] }),
+  edison: () => {
+    const fil = new THREE.CatmullRomCurve3([[-0.2, -0.45], [-0.32, -1.55], [-0.16, -1.85], [0, -1.45], [0.16, -1.85], [0.32, -1.55], [0.2, -0.45]].map(([x, y]) => new V3(x, y, 0)), false, 'catmullrom', 0.1);
+    return { frame: 'hang', gc: [0, -1.5, 0], parts: [
+      { g: mergeGeometries([socketG(0.7, 0.95), cyl(0.38, 0.38, 0.06, 0.2), cyl(0.38, 0.38, 0.06, 0), cyl(0.38, 0.38, 0.06, -0.2)]), m: solidMat('#a8834a', 0.35, 0.9) },
+      { g: new THREE.TubeGeometry(fil, 40, 0.06, 5), gain: 3.2, m: glowMat({ tint: 0 }) },
+      { g: sph(1, 0, -1.55, 0, 1, 1.05, 1, 18, 14), gain: 0.12, m: glowMat({ color: '#ffe2b0', rough: 0.05, opacity: 0.28, tint: 0.4 }) },
+    ] };
+  },
+  macaron: () => ({ frame: 'hang', gc: [0, -1.05, 0], parts: [
+    { g: socketG(0.4, 0.5), m: solidMat('#f2f2f2', 0.5) },
+    { g: mergeGeometries([
+      new THREE.SphereGeometry(1, 18, 6, 0, TAU, 0, Math.PI / 2).scale(1, 0.46, 1).translate(0, -0.95, 0),
+      new THREE.SphereGeometry(1, 18, 6, 0, TAU, Math.PI / 2, Math.PI / 2).scale(1, 0.4, 1).translate(0, -1.2, 0),
+    ]), gain: 0.55, m: glowMat({ rough: 0.75, tint: 1 }) },
+    { g: cyl(0.9, 0.9, 0.26, -1.07, 18), m: solidMat('#fff6e6', 0.9) },
+  ] }),
+  holly: () => {
+    const leaf = new THREE.ExtrudeGeometry(hollyLeaf(), { depth: 0.06, bevelEnabled: false }).translate(0, 0, -0.03);
+    return { frame: 'hang', gc: [0, -1.35, 0.3], tilt: 0.4, parts: [
+      { g: mergeGeometries([leaf.clone().rotateZ(0.35).rotateY(0.2).translate(0.05, -0.35, 0), leaf.clone().rotateZ(Math.PI - 0.35).rotateY(-0.2).translate(-0.05, -0.35, 0)]),
+        m: solidMat('#1a5a26', 0.35, 0, { side: THREE.DoubleSide }) },
+      { g: mergeGeometries([sph(0.5, -0.48, -1.0, 0.25), sph(0.5, 0.48, -1.0, 0.25), sph(0.5, 0, -1.55, 0.3)]), gain: 0.95, m: glowMat({ rough: 0.25, tint: 1 }) },
+    ] };
+  },
+  pixel: () => ({ frame: 'up', gc: [0, -0.8, 0.5], parts: [
+    { g: new THREE.BoxGeometry(1.7, 1.7, 1.1).translate(0, -0.8, -0.2), m: solidMat('#151515', 0.5) },
+    { g: new THREE.BoxGeometry(1.15, 1.15, 0.5).translate(0, -0.8, 0.4), gain: 1.5, m: glowMat({ rough: 0.4, tint: 0.6 }) },
+  ] }),
+  lantern: () => {
+    const prof = [];
+    for (let k = 0; k <= 40; k++) { const t = k / 40, a = Math.PI * (1 - t); prof.push([Math.max(0.001, Math.sin(a) * (0.94 + 0.06 * Math.cos(t * TAU * 9))), -1.6 + Math.cos(a) * 0.95]); }
+    return { frame: 'hang', gc: [0, -1.6, 0], tilt: 0.3, parts: [
+      { g: mergeGeometries([cyl(0.05, 0.05, 0.6, -0.3, 4), cyl(0.34, 0.34, 0.12, -0.66, 12), cyl(0.3, 0.3, 0.1, -2.53, 12)]), m: solidMat('#3a2a1a', 0.7) },
+      { g: lathe(prof, 18), gain: 0.6, m: glowMat({ rough: 0.95, tint: 1 }) },
+    ] };
+  },
+};
+const styleCache = new Map();
+function style3d(name) {
+  let s = styleCache.get(name);
+  if (!s) { s = STYLE3D[name](); s.parts.forEach((p) => sharedG(p.g)); styleCache.set(name, s); }
+  return s;
+}
+let bubbleGeo = null;
+
+// ---------- 3D layout ----------
+const _x = new V3(), _y = new V3(), _z = new V3(), _t = new V3(), _o = new V3(), _p = new V3(), _sc = new V3();
+/** Bulb frame: socket at p, scaled by r. 'hang': bulb along local −Y pointing down/out, +Z outward. */
+function frameAt(m, p, out, tan, r, mode, wob) {
+  if (mode === 'hang') {
+    _y.copy(out).multiplyScalar(0.75).addScaledVector(DOWN, 0.66).addScaledVector(tan, wob).normalize().negate();
+  } else _y.copy(UPV);
+  _z.copy(out).addScaledVector(_y, -out.dot(_y)).normalize();
+  _x.crossVectors(_y, _z);
+  m.makeBasis(_x, _y, _z).scale(_sc.set(r, r, r));
+  m.setPosition(_o.copy(p).addScaledVector(out, r * 0.4));
+  return m;
+}
+const horiz = (n, out) => { out.set(n.x, 0, n.z); if (out.lengthSq() < 1e-8) out.set(0, 0, 1); return out.normalize(); };
+
+function netGrid(item, env, sp) { // diamond mesh over the front of the cone
+  const g = env.geom, o = item.opts;
+  let from = o.from ?? 0.12, to = o.to ?? 0.95;
+  if (from > to) [from, to] = [to, from];
+  from = Math.max(0.04, from);
+  const rows = Math.max(2, Math.round(((to - from) * g.height) / (sp * 0.7)));
+  const span = Math.PI * 0.94, K = Math.max(3, Math.round((g.radiusAt(to) * span) / sp));
+  const grid = [], Rmax = g.radiusAt(to) * 1.02 + 0.02;
+  for (let r = 0; r <= rows; r++) {
+    const v = from + ((to - from) * r) / rows, odd = r % 2, row = [], R = g.radiusAt(v) * 1.02 + 0.02, y = g.topY - v * (g.topY - g.baseY);
+    for (let c = 0; c <= K - odd; c++) {
+      const th = (-0.5 + (c + odd * 0.5) / K) * span, p = new V3(Math.sin(th) * R, y, Math.cos(th) * R);
+      p.n = new V3(Math.sin(th), 0.25, Math.cos(th)).normalize();
+      p.s = v * g.height + Math.abs(th) * R;
+      p.w = (R / Rmax) ** 2; // the mesh bunches up near the tip: dim those halos
+      row.push(p);
+    }
+    grid.push(row);
+  }
+  const segs = [];
+  for (let r = 0; r < rows; r++) {
+    const odd = r % 2, next = grid[r + 1];
+    grid[r].forEach((p, c) => { for (const nc of odd ? [c, c + 1] : [c - 1, c]) if (next[nc]) segs.push(p, next[nc]); });
+  }
+  return { nodes: grid.flat(), segs };
+}
+function netBand3(path, sp, resample) { // in path mode: a 3-row diamond band centred on the path
+  const pts = resample(path, sp * 0.5), w = sp * 0.45, grid = [];
+  pts.forEach((p, i) => {
+    const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
+    const side = _t.subVectors(q, o).cross(p.n).normalize();
+    grid.push([-1, 0, 1].map((k) => {
+      if ((i + k) & 1) return null;
+      const n = p.clone().addScaledVector(side, w * k);
+      n.n = p.n; n.s = p.s;
+      return n;
+    }));
+  });
+  const segs = [];
+  for (let i = 0; i < grid.length - 1; i++) grid[i].forEach((p, k) => { if (p) for (const q of [grid[i + 1][k - 1], grid[i + 1][k + 1]]) if (q) segs.push(p, q); });
+  return { nodes: grid.flat().filter(Boolean), segs };
+}
+
+/** -> { bulbs: [{ m: Matrix4, s, i, h, c }], segs: V3[] (extra wire segments), n, wire: bool } */
+function layout3d(type, item, env, path, sp, r, st) {
+  const id = item.id | 0, nc = type.colors.length, bulbs = [], segs = [], out = new V3(), tan = new V3();
+  const push = (p, n, s, i, h, c, mode, wob = 0) => bulbs.push({ m: frameAt(new THREE.Matrix4(), p, horiz(n, out), tan, r, mode, wob), s, i, h, c, w: p.w ?? 1 });
+  if (type.layout === 'net') {
+    const N = item.mode === 'path' && path.length > 1 ? netBand3(path, sp, env.resample) : netGrid(item, env, sp);
+    tan.set(1, 0, 0);
+    N.nodes.forEach((p, i) => push(p, p.n, p.s, i, hash(id, i), i % nc, 'up'));
+    return { bulbs, segs: N.segs, n: N.nodes.length, wire: false };
+  }
+  const pts = path.length > 1 ? env.resample(path, sp) : [];
+  pts.forEach((p, i) => {
+    const h = hash(id, i);
+    tan.subVectors(pts[Math.min(i + 1, pts.length - 1)], pts[Math.max(i - 1, 0)]).normalize();
+    if (type.layout === 'drop') {
+      const m = 2 + ((h * 4) | 0), step = 0.024;
+      segs.push(p, p.clone().addScaledVector(DOWN, m * step));
+      for (let j = 0; j < m; j++) push(_p.copy(p).addScaledVector(DOWN, (j + 1) * step), p.n, p.s + j * 0.08, i * 6 + j, hash(id, i, j + 1), i % nc, 'up');
+    } else if (type.layout === 'cluster') {
+      horiz(p.n, out);
+      for (let j = 0; j < 4; j++) {
+        const hj = hash(id, i, j + 7), a = hash(id, i, j + 20) * TAU, d = 0.012 + hj * 0.024;
+        const q = p.clone().addScaledVector(tan, Math.cos(a) * d).addScaledVector(UPV, Math.sin(a) * d * 0.8 + 0.008).addScaledVector(out, 0.008 + hj * 0.01);
+        segs.push(p, q);
+        push(q, p.n, p.s, i * 4 + j, hj, i % nc, 'up');
+      }
+    } else push(p, p.n, p.s, i, h, i % nc, st.frame, (h - 0.5) * (st.tilt ?? type.tilt ?? 0.9));
+  });
+  const mult = type.layout === 'drop' ? 6 : type.layout === 'cluster' ? 4 : 1;
+  return { bulbs, segs, n: pts.length * mult, wire: true };
+}
+
+const noRay = (o) => { o.raycast = () => {}; return o; }; // the engine adds its own fat hit tube for strands
+const wireMatFor = (c) => solidMat(c, 0.55, c === COPPER || c === GOLD ? 0.7 : 0.1);
+
+function build3d(item, env) {
+  const type = this, o = item.opts, group = new THREE.Group(), path = env.strandPath(item);
+  let sp = +o.spacing || type.opts.spacing;
+  if (sp > 1) sp *= M_PER_U; // saved games from the 2D version stored spacing in scene units
+  sp = Math.max(0.008, sp);
+  const r = type.r * M_PER_U, cols = colorsOf(type, item).map((c) => new THREE.Color(`rgb(${c[0]},${c[1]},${c[2]})`));
+  const U = { cols: cols.map((c) => [c.r, c.g, c.b]), hsl: colorsOf(type, item).map(toHsl), parts: [] };
+  group.userData.lt = U;
+  if (path.length < 2) return group;
+  const wireR = (type.wireW ?? 1.3) * 0.0017;
+
+  if (type.style === 'rope') { // continuous glowing tube, coloured per ring
+    const curve = new THREE.CatmullRomCurve3(path), segs = Math.max(8, Math.min(1500, Math.round(path[path.length - 1].s / sp))), radial = 6;
+    const core = new THREE.TubeGeometry(curve, segs, r * 0.7, radial);
+    core.setAttribute('color', new THREE.BufferAttribute(new Float32Array(core.attributes.position.count * 3), 3));
+    group.add(noRay(new THREE.Mesh(core, glowMat({ vc: true, tint: 0.6 }))));
+    group.add(noRay(new THREE.Mesh(new THREE.TubeGeometry(curve, segs, r, 8), solidMat('#ffffff', 0.15, 0, { transparent: true, opacity: 0.22, depthWrite: false }))));
+    Object.assign(U, { rope: core.attributes.color, ring: radial + 1, n: segs + 1, total: path[path.length - 1].s });
+    const hp = new Float32Array((segs + 1) * 3);
+    for (let i = 0; i <= segs; i++) curve.getPointAt(i / segs, _p).toArray(hp, i * 3);
+    addHalo(group, U, hp, r * 9, new Float32Array(segs + 1).fill(1), 1);
+    return group;
+  }
+
+  const st = style3d(type.style);
+  const L = layout3d(type, item, env, path, sp, r, st), nb = L.bulbs.length;
+  if (L.wire) group.add(noRay(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path), Math.min(1200, path.length * 2), wireR, 4), wireMatFor(type.wire))));
+  if (L.segs.length) {
+    const g = new THREE.BufferGeometry().setFromPoints(L.segs);
+    group.add(noRay(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: type.wire, transparent: true, opacity: 0.85 }))));
+  }
+  if (!nb) return group;
+  for (const part of st.parts) {
+    const mesh = noRay(new THREE.InstancedMesh(part.g, part.m, nb));
+    if (part.flame) { mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); U.flame = mesh; U.flameY = st.flame; }
+    else L.bulbs.forEach((b, i) => mesh.setMatrixAt(i, b.m));
+    if (part.gain) { mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(nb * 3), 3); mesh.instanceColor.setUsage(THREE.DynamicDrawUsage); U.parts.push({ a: mesh.instanceColor, gain: part.gain }); }
+    group.add(mesh);
+  }
+  if (st.bubbles) {
+    bubbleGeo ??= sharedG(new THREE.SphereGeometry(1, 6, 4));
+    const mesh = noRay(new THREE.InstancedMesh(bubbleGeo, glowMat({ tint: 0, rough: 0.2 }), nb * 4));
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(nb * 12).fill(1.6), 3);
+    U.bubbles = mesh;
+    group.add(mesh);
+  }
+  // per-bulb data as typed arrays (update3d allocates nothing)
+  U.n = L.n; U.count = nb;
+  U.bi = new Int32Array(nb); U.bs = new Float32Array(nb); U.bh = new Float32Array(nb); U.bc = new Uint8Array(nb); U.frames = new Float32Array(nb * 16);
+  const hp = new Float32Array(nb * 3), hw = new Float32Array(nb), gc = new V3(...st.gc);
+  L.bulbs.forEach((b, i) => {
+    U.bi[i] = b.i; U.bs[i] = b.s / M_PER_U; U.bh[i] = b.h; U.bc[i] = b.c; hw[i] = b.w;
+    b.m.toArray(U.frames, i * 16);
+    _p.copy(gc).applyMatrix4(b.m).toArray(hp, i * 3);
+  });
+  addHalo(group, U, hp, r * Math.min(4, type.halo ?? STYLES[type.style].halo ?? 3) * 5, hw, clamp(sp / 0.12, 0.15, 1) * (type.layout ? 0.35 : 1)); // dense strings: dimmer halos or they fog up
+  U.dens = clamp(sp / 0.1, 0.35, 1) * (type.layout === 'net' ? 0.4 : type.layout ? 0.55 : 1); // ...and a gentler night boost: hundreds of tiny emitters bloom into fog
+  return group;
+}
+
+/** Soft additive halo per bulb (night bokeh): one Points cloud per string, colours written in update3d. */
+function addHalo(group, U, hp, size, hw, strength) {
+  const hg = new THREE.BufferGeometry();
+  hg.setAttribute('position', new THREE.BufferAttribute(hp, 3));
+  hg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(hp.length), 3).setUsage(THREE.DynamicDrawUsage));
+  const halo = noRay(new THREE.Points(hg, new THREE.PointsMaterial({ size, map: haloTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true })));
+  halo.renderOrder = 2;
+  Object.assign(U, { halo: hg.attributes.color, haloObj: halo, hw, hstr: strength });
+  group.add(halo);
+}
+
+// ---------- per-frame colours ----------
+const srgb2lin = (x) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
+const C = [0, 0, 0];
+function hslTo(h, s, l) { // -> C (linear)
+  const a = s * Math.min(l, 1 - l);
+  for (let j = 0; j < 3; j++) {
+    const n = j === 0 ? 0 : j === 1 ? 8 : 4, k = (n + h * 12) % 12;
+    C[j] = srgb2lin(l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
+  }
+}
+/** Brightness of bulb (i, s, h) into return value, colour into C. */
+function bulbColor(U, pattern, f, i, n, s, h, ci, T, seed, bright) {
+  const k = f(i, n, s, T, h, seed) * bright;
+  if (pattern === 'rainbow') hslTo(frac(s / 650 - T * 0.25), 1, 0.56);
+  else if (pattern === 'glow') { const q = U.hsl[ci]; hslTo(frac(q[0] + T * 0.06), Math.max(q[1], 0.8), clamp(q[2], 0.5, 0.64)); }
+  else {
+    const c = U.cols[ci];
+    C[0] = c[0]; C[1] = c[1]; C[2] = c[2];
+    if (pattern === 'fireworks' && k > 1) { const w = Math.min(0.6, k - 1); for (let j = 0; j < 3; j++) C[j] += (1 - C[j]) * w; }
+  }
+  return k;
+}
+const CAP = 2.6, LCAP = 1.5; // max channel / max luminance of a bulb's emissive
+const _m = new THREE.Matrix4(), _m2 = new THREE.Matrix4();
+
+function update3d(obj, item, env) {
+  const U = obj.userData.lt;
+  if (!U || !U.n) return;
+  const ha = U.halo.array;
+  const o = item.opts, T = env.t * (o.speed ?? 1), bright = o.brightness ?? 1, seed = item.id | 0;
+  const pattern = o.pattern || this.opts.pattern, f = PAT[pattern] || PAT.steady, dark = env.dark;
+  const dens = U.dens ?? 1, mul = 1 + 1.5 * dark * dens, nc = U.cols.length, capK = 0.45 + 0.55 * dens;
+  if (U.rope) {
+    const a = U.rope.array, ring = U.ring, segs = U.n - 1, ha = U.halo.array;
+    for (let i = 0; i < U.n; i++) {
+      const s = (i / segs) * U.total / M_PER_U;
+      const k = Math.max(0.04, bulbColor(U, pattern, f, i, U.n, s, hash(seed, i), 0, T, seed, bright)) * 1.5 * mul;
+      for (let v = i * ring * 3, e = v + ring * 3; v < e; v += 3) { a[v] = C[0] * k; a[v + 1] = C[1] * k; a[v + 2] = C[2] * k; }
+      const hb = k * 0.25 * dark;
+      ha[i * 3] = C[0] * hb; ha[i * 3 + 1] = C[1] * hb; ha[i * 3 + 2] = C[2] * hb;
+    }
+    U.rope.needsUpdate = true;
+    U.halo.needsUpdate = true;
+    U.haloObj.visible = dark > 0.03;
+    return;
+  }
+  const parts = U.parts, np = parts.length, hk = 0.8 * dark * U.hstr, hw = U.hw;
+  for (let b = 0; b < U.count; b++) {
+    const k = Math.max(0.03, bulbColor(U, pattern, f, U.bi[b], U.n, U.bs[b], U.bh[b], U.bc[b] % nc, T, seed, bright));
+    const j3 = b * 3, km = k * mul, cmax = capK * Math.min(CAP / Math.max(C[0], C[1], C[2], 1e-3), LCAP / Math.max(0.2126 * C[0] + 0.7152 * C[1] + 0.0722 * C[2], 0.02));
+    for (let p = 0; p < np; p++) {
+      const a = parts[p].a.array, g = Math.min(km * parts[p].gain, cmax); // capped: huge HDR values make the bloom kernel show as squares
+      a[j3] = C[0] * g; a[j3 + 1] = C[1] * g; a[j3 + 2] = C[2] * g;
+    }
+    const hb = Math.min(k, 1.6) * hk * hw[b];
+    ha[j3] = C[0] * hb; ha[j3 + 1] = C[1] * hb; ha[j3 + 2] = C[2] * hb;
+  }
+  for (let p = 0; p < np; p++) parts[p].a.needsUpdate = true;
+  U.halo.needsUpdate = true;
+  U.haloObj.visible = dark > 0.03;
+  if (U.flame) { // flicker: stretch/sway each flame a little
+    for (let b = 0; b < U.count; b++) {
+      const h = U.bh[b], sy = 0.85 + 0.15 * Math.sin(env.t * 14 + h * 30) + 0.05 * Math.sin(env.t * 23 + h * 7);
+      _m2.makeScale(0.9 + 0.1 * Math.sin(env.t * 9 + h * 11), sy, 0.9 + 0.1 * Math.sin(env.t * 9 + h * 11)).setPosition(0.02 * Math.sin(env.t * 6 + h * 17), U.flameY, 0);
+      U.flame.setMatrixAt(b, _m.fromArray(U.frames, b * 16).multiply(_m2));
+    }
+    U.flame.instanceMatrix.needsUpdate = true;
+  }
+  if (U.bubbles) { // bubbles rising in each tube
+    for (let b = 0; b < U.count; b++) {
+      _m.fromArray(U.frames, b * 16);
+      for (let j = 0; j < 4; j++) {
+        const p = frac(env.t * 0.9 * (o.speed ?? 1) + U.bh[b] + j / 4), s = 0.08 + 0.07 * p;
+        _m2.makeScale(s, s, s).setPosition(Math.sin(p * 20 + j) * 0.08, 0.7 + p * 3.3, 0);
+        U.bubbles.setMatrixAt(b * 4 + j, _m2.premultiply(_m));
+      }
+    }
+    U.bubbles.instanceMatrix.needsUpdate = true;
+  }
+}
+
 // ---------- catalogue ----------
 const patternChoices = PATTERNS.map((p) => ({ value: p.id, label: p.name }));
+const r005 = (v) => Math.max(0.005, Math.round(v * 200) / 200);
 
 function light(d) {
-  const sp = d.spacing;
+  const sp = r005(d.spacing * M_PER_U); // d.spacing in old 2D units -> metres
   const opts = { turns: d.turns ?? 5.5, from: d.from ?? 0.08, to: d.to ?? 0.97, pattern: d.pattern, speed: 1, brightness: 1, spacing: sp };
   const pick = d.pick ?? 0;
   for (let k = 0; k < pick; k++) opts[k ? 'color' + (k + 1) : 'color'] = d.colors[k];
@@ -558,17 +982,16 @@ function light(d) {
     { key: 'speed', label: 'Speed', type: 'range', min: 0.2, max: 3, step: 0.05 },
     { key: 'brightness', label: 'Brightness', type: 'range', min: 0.2, max: 1.5, step: 0.05 },
     ...(d.layout === 'net' ? [] : [{ key: 'turns', label: 'Turns', type: 'range', min: 1, max: 12, step: 0.25 }]),
-    { key: 'spacing', label: d.layout === 'net' ? 'Mesh size' : 'Bulb spacing', type: 'range', min: Math.max(5, Math.round(sp * 0.5)), max: Math.round(sp * 2.5), step: 1 },
+    { key: 'spacing', label: d.layout === 'net' ? 'Mesh size (m)' : 'Bulb spacing (m)', type: 'range', min: r005(sp * 0.5), max: r005(sp * 2.5), step: 0.005 },
     { key: 'from', label: 'Start height', type: 'range', min: 0, max: 1, step: 0.01 },
     { key: 'to', label: 'End height', type: 'range', min: 0, max: 1, step: 0.01 },
   ];
   for (let k = 0; k < pick; k++) options.push({ key: k ? 'color' + (k + 1) : 'color', label: pick > 1 ? `Colour ${k + 1}` : 'Colour', type: 'color' });
   return {
-    category: 'lights', kind: 'strand', anchor: 'tree', snap: null, unique: false, layer: 'normal', glow: true, size: 26,
-    wire: '#1f3a22', ...d, pick, opts, options, draw, icon,
+    category: 'lights', kind: 'strand', anchor: 'tree', snap: null, unique: false, layer: 'normal', glow: true, size: d.r * M_PER_U,
+    wire: '#1f3a22', ...d, pick, opts, options, icon, build3d, update3d,
   };
 }
-
 const GREEN = '#1f3a22', COPPER = '#b8733a', WHITEW = '#dfe6ea', BLACK = '#1a1a1a', GOLD = '#b8963e';
 
 export const LIGHTS = [

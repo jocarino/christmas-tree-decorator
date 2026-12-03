@@ -1,6 +1,7 @@
 import { TAU, shade, rgba, mix, rng, twinkle, circle, ellipse, starPath, softShadow, capAndLoop, sprite, forStrand, pointIcon, strandIcon } from './draw-utils.js';
 import { glint, hollyLeaf } from './baubles.js';
 import { drawBow, snowflakeArm } from './toppers.js';
+import { THREE, geo, canvasTex, mat, tick, makeBow, snowflakeGeo, bandGeo, tangentAt, glitterNormal, loopGeo, addGlints } from './three-utils.js';
 
 const col = (key = 'color', label = 'Colour') => ({ key, label, type: 'color' });
 const turnsOpt = { key: 'turns', label: 'Turns', type: 'range', min: 1, max: 10, step: 0.5 };
@@ -13,9 +14,10 @@ const PATTERN = sel('pattern', 'Pattern', [['plain', 'Plain'], ['stripes', 'Stri
 // ---------------- strands ----------------
 function strand(id, name, opts, options, draw, iconScale = 1) {
   return {
-    id, name, category: 'extras', kind: 'strand', anchor: 'tree', snap: null, unique: false, layer: 'normal', glow: false, size: 12,
+    id, name, category: 'extras', kind: 'strand', anchor: 'tree', snap: null, unique: false, layer: 'normal', glow: false, size: 0.012,
     opts: { turns: 4, from: 0.1, to: 0.95, ...opts }, options: [...options, ...strandOpts],
     draw, icon: strandIcon(iconScale),
+    build3d: (it, env) => build3d(id, it, env), update3d,
   };
 }
 /** Connect consecutive visible points into one polyline path. */
@@ -176,7 +178,8 @@ function paperChainDraw(ctx, it, env) {
 
 // ---------------- point items on the tree ----------------
 function point(id, name, size, opts, options, draw, icon = [1.2, 0], extra = {}) {
-  const t = { id, name, category: 'extras', kind: 'point', anchor: 'tree', snap: null, unique: false, layer: 'normal', glow: false, size, opts, options, ...extra,
+  const t = { id, name, category: 'extras', kind: 'point', anchor: 'tree', snap: null, unique: false, layer: 'normal', glow: false, size: size / 400, opts, options, ...extra,
+    build3d: (it, env) => build3d(id, it, env), update3d,
     draw(ctx, it, env) { if (env.pass === 'glow') return; draw(ctx, it.size, it.opts, env.t || 0, it); } };
   t.icon = pointIcon(icon[0], icon[1]);
   return t;
@@ -327,7 +330,8 @@ function crystal(ctx, r, o, t, it) {
 
 // ---------------- floor items ----------------
 function floorItem(id, name, size, opts, options, draw, icon = [1.15, 0]) {
-  const t = { id, name, category: 'extras', kind: 'point', anchor: 'floor', snap: null, unique: false, layer: 'normal', glow: false, size, opts, options,
+  const t = { id, name, category: 'extras', kind: 'point', anchor: 'floor', snap: null, unique: false, layer: 'normal', glow: false, size: size / 220, opts, options,
+    build3d: (it, env) => build3d(id, it, env), update3d,
     draw(ctx, it, env) { if (env.pass === 'glow') return; draw(ctx, it.size, it.opts, env.t || 0, it); } };
   t.icon = pointIcon(icon[0], icon[1]);
   return t;
@@ -588,10 +592,455 @@ export const EXTRAS = [
 
   // tree skirt
   {
-    id: 'tree-skirt', name: 'Tree Skirt', category: 'extras', kind: 'point', anchor: 'tree', snap: 'base', unique: true, layer: 'under', glow: false, size: 225,
+    id: 'tree-skirt', name: 'Tree Skirt', category: 'extras', kind: 'point', anchor: 'tree', snap: 'base', unique: true, layer: 'under', glow: false, size: 1.0,
+    build3d: (it, env) => build3d('tree-skirt', it, env), update3d,
     opts: { pattern: 'velvet', color: '#a3121f', color2: '#ffffff' },
     options: [sel('pattern', 'Style', [['velvet', 'Velvet & fur'], ['knit', 'Knitted'], ['plaid', 'Plaid'], ['gold', 'Gold satin']]), col('color', 'Colour'), col('color2', 'Trim / accent')],
     draw(ctx, it, env) { if (env.pass !== 'glow') skirt(ctx, it.size, it.opts, env.t || 0); },
     icon: pointIcon(1.15, 0, 225),
   },
 ];
+
+// ======================= 3D =======================
+const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _t = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
+const whiten = (c, k) => new THREE.Color(c).lerp(new THREE.Color('#ffffff'), k);
+const sphere = () => geo('x-sphere', () => new THREE.SphereGeometry(1, 16, 12));
+const sphereHi = () => geo('x-sphereHi', () => new THREE.SphereGeometry(1, 28, 20));
+const sideOf = (t, n, out) => out.crossVectors(t, n).normalize(); // in the foliage surface, across the strand
+
+// ---------- strands (world space) ----------
+function instanced(root, g, m, n) {
+  const im = new THREE.InstancedMesh(g, m, Math.max(1, n));
+  im.count = n;
+  root.add(im);
+  return im;
+}
+/** Spheres every `gap` along the strand; pick(i) → [radius, colour, which mesh index]. */
+function beadStrand(root, env, it, gap, meshes, pick) {
+  const pts = env.resample(env.strandPath(it), gap), counts = meshes.map(() => 0), plan = [];
+  pts.forEach((p, i) => { const [r, c, k] = pick(i); plan.push([p, r, c, k]); counts[k]++; });
+  const ims = meshes.map(([g, m], k) => instanced(root, g, m, counts[k]));
+  const R = rng(3), idx = meshes.map(() => 0), col = new THREE.Color();
+  for (const [p, r, c, k] of plan) {
+    _q.setFromAxisAngle(_a.set(R() - 0.5, R() - 0.5, R() - 0.5).normalize(), R() * TAU);
+    _m.compose(p, _q, _s.setScalar(r));
+    ims[k].setMatrixAt(idx[k], _m);
+    if (c) ims[k].setColorAt(idx[k], col.set(c));
+    idx[k]++;
+  }
+  return root;
+}
+const popcornGeo = () => geo('x-popcorn', () => {
+  let g = new THREE.IcosahedronGeometry(1, 2);
+  g.deleteAttribute('uv'); g.deleteAttribute('normal');
+  g = mergeVerts(g);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    _p.fromBufferAttribute(p, i);
+    const k = 0.75 + 0.35 * Math.abs(Math.sin(_p.x * 5.1) * Math.sin(_p.y * 4.3 + 1) * Math.sin(_p.z * 6.2 + 2)) + 0.15 * Math.sin(_p.x * 9 + _p.y * 7);
+    p.setXYZ(i, _p.x * k, _p.y * k, _p.z * k);
+  }
+  g.computeVertexNormals();
+  return g;
+});
+/** Weld duplicate vertices (position only) so displacement keeps the surface closed. */
+function mergeVerts(g) {
+  const p = g.attributes.position, map = new Map(), pos = [], idx = [];
+  for (let i = 0; i < p.count; i++) {
+    const key = `${p.getX(i).toFixed(4)},${p.getY(i).toFixed(4)},${p.getZ(i).toFixed(4)}`;
+    let j = map.get(key);
+    if (j == null) { j = pos.length / 3; map.set(key, j); pos.push(p.getX(i), p.getY(i), p.getZ(i)); }
+    idx.push(j);
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setIndex(idx);
+  return out;
+}
+
+const STRAND3 = {
+  tinsel(root, env, it) {
+    const o = it.opts, pts = env.resample(env.strandPath(it), 0.012), K = 9, n = pts.length * K;
+    const blade = geo('x-blade', () => new THREE.PlaneGeometry(0.0045, 1).translate(0, 0.5, 0));
+    const m = mat(root, env, { color: o.color, metalness: 1, roughness: 0.32, side: THREE.DoubleSide, env: 0.9 }, THREE.MeshStandardMaterial);
+    const im = instanced(root, blade, m, n), R = rng(7), L = 0.055 * (o.fluff ?? 1);
+    const base = new Float32Array(n), ph = new Float32Array(n), col = new THREE.Color();
+    let j = 0;
+    pts.forEach((p, i) => {
+      tangentAt(pts, i, _t);
+      for (let k = 0; k < K; k++, j++) {
+        const a = R() * TAU;
+        sideOf(_t, p.n, _a); _b.crossVectors(_a, _t); // _a, _b span the plane across the strand
+        const y = _a.clone().multiplyScalar(Math.cos(a)).addScaledVector(_b, Math.sin(a)).addScaledVector(_t, (R() - 0.5) * 0.8);
+        y.y -= 0.35; y.normalize(); // strands droop a little
+        const x = _t.clone().addScaledVector(y, -_t.dot(y)).normalize(), z = new THREE.Vector3().crossVectors(x, y);
+        _m.makeBasis(x, y, z).scale(_s.set(1, L * (0.5 + R() * 0.7), 1)).setPosition(p);
+        im.setMatrixAt(j, _m);
+        base[j] = 0.55 + R() * 0.7; ph[j] = R() * 30 + p.s * 4;
+        im.setColorAt(j, col.setScalar(base[j]));
+      }
+    });
+    const core = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.length > 1 ? pts : [new THREE.Vector3(), new THREE.Vector3(0, 0.01, 0)]), Math.min(1200, pts.length), 0.004, 4), m);
+    root.add(core);
+    root.userData.tinsel = { im, base, ph };
+  },
+  'beads-red'(root, env, it) {
+    const m = mat(root, env, { color: '#ffffff', roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
+    beadStrand(root, env, it, 0.023, [[sphere(), m]], () => [0.011, it.opts.color, 0]);
+  },
+  'beads-pearl'(root, env, it) {
+    const m = mat(root, env, { color: '#cfcfcf', roughness: 0.35, iridescence: 1, iridescenceIOR: 1.9, sheen: 0.4, sheenColor: '#ffd8ea', clearcoat: 0.6, env: 0.45 });
+    beadStrand(root, env, it, 0.016, [[sphere(), m]], () => [0.0078, it.opts.color, 0]);
+  },
+  'popcorn-cranberry'(root, env, it) {
+    const pop = mat(root, env, { color: '#fff4dc', roughness: 0.85, sheen: 0.4, sheenColor: '#ffffff' });
+    const berry = mat(root, env, { color: it.opts.color, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08 });
+    beadStrand(root, env, it, 0.021, [[popcornGeo(), pop], [sphere(), berry]], (i) => (i % 4 === 3 ? [0.0085, null, 1] : [0.0115, null, 0]));
+  },
+  ribbon(root, env, it) {
+    const o = it.opts, pts = env.resample(env.strandPath(it), 0.01), w = (o.width ?? 13) * 0.004;
+    if (pts.length < 2) return;
+    const dirs = pts.map((p, i) => sideOf(tangentAt(pts, i, _t), p.n, new THREE.Vector3()));
+    const off = pts.map((p) => p.clone().addScaledVector(p.n, 0.004));
+    const map = canvasTex(`x-ribbon|${o.color}|${o.color2}|${o.edge}`, 4, 128, (c, W, H) => {
+      const g = c.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, shade(o.color, -0.15)); g.addColorStop(0.35, shade(o.color, 0.18)); g.addColorStop(0.6, o.color); g.addColorStop(1, shade(o.color, -0.3));
+      c.fillStyle = g; c.fillRect(0, 0, W, H);
+      if (o.edge) { c.fillStyle = o.color2; c.fillRect(0, 0, W, H * 0.12); c.fillRect(0, H * 0.88, W, H * 0.12); }
+    });
+    const m = mat(root, env, { map, roughness: 0.38, sheen: 1, sheenColor: whiten(o.color, 0.5), sheenRoughness: 0.3, clearcoat: 0.25, side: THREE.DoubleSide, metalness: 0, env: 0.5 });
+    root.add(new THREE.Mesh(bandGeo(off, dirs, w, 0.1), m));
+  },
+  'paper-chain'(root, env, it) {
+    const o = it.opts, pts = env.resample(env.strandPath(it), 0.045), cs = [o.color, o.color2, o.color3].map((c) => new THREE.Color(c));
+    const link = geo('x-link', () => new THREE.CylinderGeometry(1, 1, 1, 20, 1, true));
+    const m = mat(root, env, { color: '#ffffff', roughness: 0.85, side: THREE.DoubleSide }, THREE.MeshStandardMaterial);
+    const im = instanced(root, link, m, pts.length);
+    pts.forEach((p, i) => {
+      tangentAt(pts, i, _t); sideOf(_t, p.n, _a);
+      const ax = i % 2 ? p.n.clone() : _a.clone(); // alternate ring planes so links interlock
+      ax.addScaledVector(_t, -ax.dot(_t)).normalize();
+      const z = new THREE.Vector3().crossVectors(_t, ax);
+      _m.makeBasis(_t, ax, z).scale(_s.set(0.034, 0.013, 0.02)).setPosition(p);
+      im.setMatrixAt(i, _m);
+      im.setColorAt(i, cs[i % 3]);
+    });
+  },
+};
+STRAND3['tinsel-gold'] = STRAND3['tinsel-silver'] = STRAND3.tinsel;
+
+// ---------- points on the tree (unit space, scaled by item.size; origin = hook, hang −Y, out +Z) ----------
+const hook = (root, env, color = '#c9a24e', y = 0) => {
+  const l = new THREE.Mesh(loopGeo(), mat(root, env, { color, metalness: 1, roughness: 0.3 }, THREE.MeshStandardMaterial));
+  l.position.y = y - 0.08;
+  return l;
+};
+const caneCurve = () => {
+  const p = [];
+  for (let i = 0; i <= 8; i++) p.push(new THREE.Vector3(0.35, -2.1 + (i / 8) * 1.75, 0));
+  for (let i = 1; i <= 14; i++) { const a = (i / 14) * Math.PI; p.push(new THREE.Vector3(Math.cos(a) * 0.35, -0.35 + Math.sin(a) * 0.35, 0)); }
+  p.push(new THREE.Vector3(-0.36, -0.5, 0), new THREE.Vector3(-0.34, -0.62, 0));
+  return new THREE.CatmullRomCurve3(p);
+};
+const leafGeo = () => geo('x-leaf', () => {
+  const s = new THREE.Shape(), n = 7, w = 0.22;
+  s.moveTo(0, 0);
+  for (let i = 1; i <= n; i++) { const k = i / n, ww = Math.sin(k * Math.PI) * w; s.lineTo(k, (i % 2 ? 1 : 0.62) * ww + (i === n ? 0 : 0)); }
+  for (let i = n - 1; i >= 1; i--) { const k = i / n, ww = Math.sin(k * Math.PI) * w; s.lineTo(k, -(i % 2 ? 1 : 0.62) * ww); }
+  s.lineTo(0, 0);
+  const g = new THREE.ShapeGeometry(s, 4), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setZ(i, -0.25 * (p.getX(i) - 0.5) ** 2 - 0.6 * p.getY(i) ** 2); // curl
+  g.computeVertexNormals();
+  return g;
+});
+const gingerGeo = () => geo('x-ginger', () => {
+  const s = new THREE.Shape();
+  s.moveTo(0.17, 0.28);
+  s.absarc(0, 0.55, 0.32, -1.0, Math.PI + 1.0, false);
+  s.lineTo(-0.6, 0.15); s.absarc(-0.62, 0, 0.15, Math.PI / 2, (3 * Math.PI) / 2, false);
+  s.lineTo(-0.3, -0.12); s.lineTo(-0.32, -0.45); s.lineTo(-0.49, -0.95);
+  s.absarc(-0.36, -0.98, 0.13, Math.PI, TAU, false);
+  s.lineTo(0, -0.58); s.lineTo(0.23, -0.98);
+  s.absarc(0.36, -0.98, 0.13, Math.PI, TAU, false);
+  s.lineTo(0.32, -0.45); s.lineTo(0.3, -0.12); s.lineTo(0.62, -0.15);
+  s.absarc(0.62, 0, 0.15, -Math.PI / 2, Math.PI / 2, false);
+  s.lineTo(0.17, 0.28);
+  return new THREE.ExtrudeGeometry(s, { depth: 0.12, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.04, bevelSegments: 3, curveSegments: 10 }).translate(0, 0, -0.06);
+});
+const tube = (pts, r) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(([x, y, z]) => new THREE.Vector3(x, y, z))), pts.length * 6, r, 6);
+const icingGeo = () => geo('x-icing', () => {
+  const parts = [], z = 0.13;
+  const zig = (x0, y0, x1, y1, n, amp) => { const p = []; for (let i = 0; i <= n; i++) { const k = i / n, dx = x1 - x0, dy = y1 - y0, l = Math.hypot(dx, dy), s = (i % 2 ? 1 : -1) * amp; p.push([x0 + dx * k - (dy / l) * s, y0 + dy * k + (dx / l) * s, z]); } return p; };
+  parts.push(zig(-0.5, 0.08, -0.5, -0.08, 4, 0.05), zig(0.5, 0.08, 0.5, -0.08, 4, 0.05), zig(-0.33, -0.8, -0.43, -0.9, 4, 0.05), zig(0.33, -0.8, 0.43, -0.9, 4, 0.05));
+  const smile = []; for (let i = 0; i <= 6; i++) { const a = Math.PI * (1.2 + 0.6 * (i / 6)); smile.push([Math.cos(a) * 0.15, 0.53 + Math.sin(a) * 0.15, z + 0.02]); }
+  parts.push(smile);
+  const gs = parts.map((p) => tube(p, 0.022));
+  const out = new THREE.BufferGeometry(), pos = [], nor = [], idx = [];
+  let off = 0;
+  for (const g of gs) { pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array); idx.push(...g.index.array.map((i) => i + off)); off += g.attributes.position.count; g.dispose(); }
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); out.setIndex(idx);
+  return out;
+});
+const latheG = (key, pts, seg = 32) => geo(key, () => new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), seg));
+const icicleGeo = () => geo('x-icicle', () => {
+  const pts = [];
+  for (let i = 0; i <= 24; i++) { const k = i / 24; pts.push(new THREE.Vector2(Math.max(0.004, 0.3 * Math.pow(1 - k, 1.3) * (1 + 0.15 * Math.sin(k * 20))), -0.2 - k * 2.3)); }
+  pts.reverse();
+  const g = new THREE.LatheGeometry(pts, 24), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { // spiral ridges
+    const x = p.getX(i), z = p.getZ(i), y = p.getY(i), a = Math.atan2(z, x), k = 1 + 0.14 * Math.sin(a * 6 + y * 5);
+    p.setX(i, x * k); p.setZ(i, z * k);
+  }
+  g.computeVertexNormals();
+  return g;
+});
+
+const POINT3 = {
+  'candy-cane'(root, env, o) {
+    const map = canvasTex(`x-cane|${o.color}|${o.color2}`, 128, 64, (c, w, h) => {
+      c.fillStyle = o.color2; c.fillRect(0, 0, w, h);
+      const band = (x, wd, col) => { c.fillStyle = col; for (const dx of [-w, 0, w]) { c.beginPath(); c.moveTo(x + dx, 0); c.lineTo(x + dx + wd, 0); c.lineTo(x + dx + wd + w * 0.5, h); c.lineTo(x + dx + w * 0.5, h); c.fill(); } };
+      band(0, w * 0.32, o.color); band(w * 0.6, w * 0.08, '#2f8a48');
+    }, true, 14, 1);
+    const g = geo('x-cane', () => new THREE.TubeGeometry(caneCurve(), 80, 0.11, 14));
+    const m = new THREE.Mesh(g, mat(root, env, { map, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.05 }));
+    m.position.z = 0.3;
+    root.add(m);
+  },
+  'red-bow'(root, env, o) {
+    const b = makeBow(root, env, o.color, 0.9);
+    b.position.set(0, -0.15, 0.3);
+    root.add(b);
+  },
+  pinecone(root, env, o) {
+    const g = new THREE.Group(); g.position.z = 0.45; root.add(g);
+    const N = 90, ga = Math.PI * (3 - Math.sqrt(5)), R = rng(11), col = new THREE.Color();
+    const scaleG = geo('x-scale', () => new THREE.SphereGeometry(1, 10, 6).translate(0.75, 0, 0));
+    const sm = mat(root, env, { color: '#ffffff', roughness: 0.8 }, THREE.MeshStandardMaterial);
+    const im = instanced(g, scaleG, sm, N);
+    const snow = o.snow ? instanced(g, sphere(), mat(root, env, { color: '#ffffff', roughness: 0.9 }, THREE.MeshStandardMaterial), N) : null;
+    for (let i = 0; i < N; i++) {
+      const h = (i + 0.5) / N, y = -1.95 + h * 1.65, rr = 0.36 * Math.pow(Math.sin(Math.PI * Math.min(1, h * 1.05)), 0.7) + 0.04, a = i * ga, sz = 0.55 + 0.6 * Math.sin(Math.PI * h);
+      const out = _a.set(Math.cos(a), -0.55 + h * 0.4, Math.sin(a)).normalize(), up = _b.set(0, 1, 0), z = new THREE.Vector3().crossVectors(out, up).normalize(), yy = new THREE.Vector3().crossVectors(z, out);
+      _p.set(Math.cos(a) * rr * 0.6, y, Math.sin(a) * rr * 0.6);
+      _m.makeBasis(out, yy, z).scale(_s.set(0.2 * sz, 0.06 * sz, 0.16 * sz)).setPosition(_p);
+      im.setMatrixAt(i, _m);
+      im.setColorAt(i, col.set(o.color).multiplyScalar(0.7 + R() * 0.5));
+      if (snow) { _p.addScaledVector(out, 0.27 * sz).addScaledVector(yy, 0.05 * sz); _m.makeBasis(out, yy, z).scale(_s.set(0.07 * sz, 0.03 * sz, 0.08 * sz)).setPosition(_p); snow.setMatrixAt(i, _m); }
+    }
+    const core = new THREE.Mesh(sphere(), mat(root, env, { color: shade(o.color, -0.6), roughness: 0.9 }, THREE.MeshStandardMaterial));
+    core.scale.set(0.24, 0.8, 0.24); core.position.y = -1.1;
+    const stem = new THREE.Mesh(geo('x-stem', () => new THREE.CylinderGeometry(0.03, 0.04, 0.3, 6)), mat(root, env, { color: '#6b4a2a', roughness: 0.9 }, THREE.MeshStandardMaterial));
+    stem.position.y = -0.2;
+    g.add(core, stem, hook(root, env, '#b8323a'));
+  },
+  icicle(root, env, o) {
+    const ice = mat(root, env, { color: whiten(o.color, 0.4), transmission: 1, roughness: 0.06, thickness: 0.4, ior: 1.31, attenuationColor: o.color, attenuationDistance: 0.5, clearcoat: 1, env: 1.3 });
+    const m = new THREE.Mesh(icicleGeo(), ice);
+    const cap = new THREE.Mesh(geo('x-icap', () => new THREE.CylinderGeometry(0.16, 0.2, 0.14, 16).translate(0, -0.17, 0)), mat(root, env, { color: '#d8dde6', metalness: 1, roughness: 0.25 }, THREE.MeshStandardMaterial));
+    const g = new THREE.Group(); g.position.z = 0.35;
+    g.add(m, cap, hook(root, env, '#d8dde6'));
+    root.add(g);
+  },
+  gingerbread(root, env, o) {
+    const g = new THREE.Group(); g.position.set(0, -0.95, 0.3);
+    const cookie = new THREE.Mesh(gingerGeo(), mat(root, env, { color: o.color, roughness: 0.75, sheen: 0.3, sheenColor: whiten(o.color, 0.4) }));
+    const icing = new THREE.Mesh(icingGeo(), mat(root, env, { color: '#fffdf6', roughness: 0.4, clearcoat: 0.5 }));
+    const btn = mat(root, env, { color: o.color2, roughness: 0.2, clearcoat: 1 });
+    const eye = mat(root, env, { color: '#3a1d10', roughness: 0.3 }, THREE.MeshStandardMaterial);
+    for (const y of [0.12, -0.08, -0.28]) { const b = new THREE.Mesh(sphere(), btn); b.scale.set(0.07, 0.07, 0.04); b.position.set(0, y, 0.12); g.add(b); }
+    for (const x of [-0.11, 0.11]) { const e = new THREE.Mesh(sphere(), eye); e.scale.set(0.045, 0.045, 0.025); e.position.set(x, 0.62, 0.12); g.add(e); }
+    const ribbon = new THREE.Mesh(loopGeo(), mat(root, env, { color: o.color2, roughness: 0.5 }, THREE.MeshStandardMaterial));
+    ribbon.scale.setScalar(1.3); ribbon.position.y = 0.95;
+    g.add(cookie, icing, ribbon);
+    root.add(g);
+  },
+  holly(root, env, o) {
+    const g = new THREE.Group(); g.position.set(0, -0.15, 0.3);
+    const lm = mat(root, env, { color: o.color, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1, side: THREE.DoubleSide });
+    for (const [a, len] of [[-2.6, 0.95], [-0.4, 1.0], [0.95, 0.8], [2.1, 0.7]]) {
+      const l = new THREE.Mesh(leafGeo(), lm);
+      l.rotation.set(0.25, 0, a); l.scale.setScalar(len);
+      g.add(l);
+    }
+    const bm = mat(root, env, { color: o.color2, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
+    for (const [x, y] of [[0, 0], [0.16, -0.08], [0.03, -0.18]]) { const b = new THREE.Mesh(sphereHi(), bm); b.scale.setScalar(0.11); b.position.set(x, y, 0.12); g.add(b); }
+    root.add(g);
+  },
+  bell(root, env, o) {
+    const swing = new THREE.Group(); swing.position.z = 0.4;
+    const metal = mat(root, env, { color: o.color, metalness: 1, roughness: 0.22, side: THREE.DoubleSide, env: 1.2 });
+    const body = new THREE.Mesh(latheG('x-bell', [[0.62, -1.2], [0.64, -1.13], [0.52, -1.04], [0.44, -0.82], [0.4, -0.58], [0.32, -0.38], [0.17, -0.28], [0.001, -0.26]]), metal);
+    const clapper = new THREE.Mesh(sphere(), metal); clapper.scale.setScalar(0.13); clapper.position.y = -1.13;
+    const bow = makeBow(root, env, o.color2, 0.7); bow.scale.setScalar(0.5); bow.position.set(0, -0.28, 0.2);
+    swing.add(body, clapper, bow, hook(root, env, o.color, 0));
+    root.add(swing);
+    root.userData.anim = (t, it) => { swing.rotation.z = Math.sin(t * 1.8 + (it.id | 0)) * 0.12; clapper.position.x = Math.sin(t * 1.8 + (it.id | 0) - 0.6) * 0.06; };
+  },
+  'crystal-flake'(root, env, o) {
+    const ice = mat(root, env, { color: o.color, transmission: 0.7, roughness: 0.05, thickness: 0.3, metalness: 0.1, iridescence: 0.8, clearcoat: 1, env: 1.3 });
+    const f = new THREE.Mesh(snowflakeGeo(), ice); f.scale.setScalar(0.85); f.position.y = -1.05;
+    const thread = new THREE.Mesh(geo('x-thread', () => new THREE.CylinderGeometry(0.008, 0.008, 0.2, 4).translate(0, -0.1, 0)), mat(root, env, { color: '#e8e8f0', roughness: 0.6 }, THREE.MeshStandardMaterial));
+    const g = new THREE.Group(); g.position.z = 0.35; g.add(f, thread);
+    root.add(g);
+    addGlints(g, 3, 5, 0.6, f.position, 0.5);
+    root.userData.anim = (t, it) => { f.rotation.y = t * 0.6 + (it.id | 0); };
+  },
+};
+
+// ---------- floor (unit space, scaled by item.size; rests on y = 0) ----------
+const TILE = 0.55; // wrap pattern repeat (unit space)
+function wrapTex(o) {
+  return canvasTex(`x-wrap|${o.pattern}|${o.color}|${o.color3}`, 256, 256, (c, w) => {
+    c.fillStyle = o.color; c.fillRect(0, 0, w, w);
+    const c2 = o.color3 || mix(o.color, '#ffffff', 0.7);
+    c.fillStyle = c2;
+    if (o.pattern === 'stripes') for (let x = -w; x < w * 2; x += w / 4) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x + w * 0.09, 0); c.lineTo(x + w * 0.09 + w, w); c.lineTo(x + w, w); c.fill(); }
+    else if (o.pattern === 'dots') { for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { circle(c, (x + (y % 2) * 0.5) * w / 4 + w / 8, y * w / 4 + w / 8, w * 0.045); c.fill(); if (y % 2 && x === 3) { circle(c, w / 8 - w / 8, y * w / 4 + w / 8, w * 0.045); c.fill(); } } }
+    else if (o.pattern === 'stars') for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) { starPath(c, 5, w * 0.08, w * 0.035, -Math.PI / 2, (x + (y % 2) * 0.5) * w / 3 + w / 6, y * w / 3 + w / 6); c.fill(); }
+  });
+}
+/** Box with UVs in unit-space metres / TILE so the pattern keeps its scale on every face. */
+const boxGeo = (w, h, d) => geo(`x-box|${w}|${h}|${d}`, () => {
+  const g = new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0), uv = g.attributes.uv;
+  const dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (let f = 0; f < 6; f++) for (let k = 0; k < 4; k++) { const i = f * 4 + k; uv.setXY(i, uv.getX(i) * dims[f][0] / TILE, uv.getY(i) * dims[f][1] / TILE); }
+  return g;
+});
+const shadows = (g) => { g.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); return g; };
+function present(root, env, o, w, h, d) {
+  const paper = mat(root, env, { map: wrapTex(o), roughness: 0.55, clearcoat: 0.35, clearcoatRoughness: 0.3, metalness: 0 });
+  const rib = mat(root, env, { color: o.color2, roughness: 0.35, sheen: 1, sheenColor: whiten(o.color2, 0.5) });
+  const box = new THREE.Mesh(boxGeo(w, h, d), paper);
+  const rw = Math.min(w, d) * 0.14;
+  const r1 = new THREE.Mesh(geo(`x-rib|${w}|${h}|${d}|1`, () => new THREE.BoxGeometry(w + 0.012, h + 0.012, rw).translate(0, h / 2, 0)), rib);
+  const r2 = new THREE.Mesh(geo(`x-rib|${w}|${h}|${d}|2`, () => new THREE.BoxGeometry(rw, h + 0.012, d + 0.012).translate(0, h / 2, 0)), rib);
+  const bow = makeBow(root, env, o.color2, 0.6);
+  bow.scale.setScalar(Math.min(w, d) * 0.42); bow.rotation.x = -1.0; bow.position.y = h + 0.02;
+  root.add(shadows(new THREE.Group().add(box, r1, r2, bow)));
+}
+const furMat = (root, env, color, k = 0.6) => mat(root, env, { color, roughness: 1, sheen: 1, sheenColor: whiten(color, 0.45), sheenRoughness: 0.5, normalMap: glitterNormal(), normalScale: new THREE.Vector2(k, k) });
+
+const FLOOR3 = {
+  'present-box': (root, env, o) => present(root, env, o, 1.5, 1.0, 1.2),
+  'present-tall': (root, env, o) => present(root, env, o, 0.85, 1.6, 0.85),
+  'present-flat': (root, env, o) => present(root, env, o, 1.7, 0.5, 1.3),
+  'hat-box'(root, env, o) {
+    const body = new THREE.Mesh(geo('x-hatbody', () => {
+      const g = new THREE.CylinderGeometry(0.75, 0.75, 0.9, 48, 1).translate(0, 0.45, 0), uv = g.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (TAU * 0.75) / TILE, uv.getY(i) * 0.9 / TILE);
+      return g;
+    }), mat(root, env, { map: wrapTex(o), roughness: 0.6, metalness: 0 }));
+    const lid = new THREE.Mesh(geo('x-hatlid', () => new THREE.CylinderGeometry(0.79, 0.79, 0.2, 48).translate(0, 0.98, 0)), mat(root, env, { color: o.lid, roughness: 0.5, clearcoat: 0.3 }));
+    const band = new THREE.Mesh(geo('x-hatband', () => new THREE.CylinderGeometry(0.8, 0.8, 0.09, 48, 1, true).translate(0, 0.98, 0)), mat(root, env, { color: o.color2, roughness: 0.35, sheen: 1, sheenColor: whiten(o.color2, 0.5), side: THREE.DoubleSide }));
+    const bow = makeBow(root, env, o.color2, 0.6); bow.scale.setScalar(0.45); bow.rotation.x = -1.0; bow.position.y = 1.1;
+    root.add(shadows(new THREE.Group().add(body, lid, band, bow)));
+  },
+  teddy(root, env, o) {
+    const fur = furMat(root, env, o.color), light = furMat(root, env, whiten(o.color, 0.45)), dark = mat(root, env, { color: '#1c120c', roughness: 0.25, clearcoat: 1 });
+    const scarf = mat(root, env, { color: o.color2, roughness: 0.9, sheen: 1, sheenColor: whiten(o.color2, 0.4) });
+    const g = new THREE.Group();
+    const S = (m, sx, sy, sz, x, y, z) => { const s = new THREE.Mesh(sphereHi(), m); s.scale.set(sx, sy, sz); s.position.set(x, y, z); g.add(s); return s; };
+    const C = (m, r, l, x, y, z, rx, rz) => { const c = new THREE.Mesh(geo('x-cap', () => new THREE.CapsuleGeometry(1, 1, 6, 12)), m); c.scale.set(r, l, r); c.position.set(x, y, z); c.rotation.set(rx, 0, rz); g.add(c); };
+    S(fur, 0.5, 0.56, 0.45, 0, 0.6, 0); // body
+    S(light, 0.32, 0.36, 0.1, 0, 0.55, 0.38); // tummy
+    S(fur, 0.38, 0.36, 0.35, 0, 1.3, 0.02); // head
+    for (const sd of [-1, 1]) {
+      S(fur, 0.13, 0.13, 0.08, sd * 0.28, 1.6, 0); S(light, 0.08, 0.08, 0.04, sd * 0.28, 1.6, 0.06); // ears
+      S(dark, 0.045, 0.05, 0.03, sd * 0.13, 1.4, 0.32); // eyes
+      C(fur, 0.12, 0.2, sd * 0.48, 0.72, 0.12, 0.3, sd * 0.6); // arms
+      C(fur, 0.14, 0.22, sd * 0.25, 0.17, 0.32, Math.PI / 2, 0); // legs
+      S(light, 0.11, 0.11, 0.04, sd * 0.25, 0.17, 0.66); // foot pads
+    }
+    S(light, 0.17, 0.13, 0.13, 0, 1.22, 0.31); // muzzle
+    S(dark, 0.06, 0.045, 0.04, 0, 1.28, 0.44); // nose
+    const sc = new THREE.Mesh(geo('x-scarf', () => new THREE.TorusGeometry(0.3, 0.075, 10, 32).rotateX(Math.PI / 2)), scarf); sc.position.y = 1.02; g.add(sc);
+    const tail = new THREE.Mesh(geo('x-scarftail', () => new THREE.BoxGeometry(0.13, 0.36, 0.05)), scarf); tail.position.set(0.18, 0.86, 0.3); tail.rotation.z = 0.25; g.add(tail);
+    root.add(shadows(g));
+  },
+  'tree-skirt'(root, env, o) {
+    const scallop = o.pattern === 'knit' || o.pattern === 'gold';
+    const disc = geo(`x-skirt|${scallop}`, () => {
+      const g = new THREE.RingGeometry(0.14, 1, 180, 10).rotateX(-Math.PI / 2), p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), z = p.getZ(i), r = Math.hypot(x, z), a = Math.atan2(z, x);
+        const k = scallop ? 1 + 0.035 * Math.abs(Math.sin(a * 9)) * r : 1;
+        p.setXYZ(i, x * k, 0.006 + 0.022 * r * (0.5 + 0.5 * Math.sin(a * 18)) * Math.min(1, r * 1.6), z * k);
+      }
+      g.computeVertexNormals();
+      return g;
+    });
+    const P = {
+      velvet: { roughness: 0.8, sheen: 0.7, sheenColor: whiten(o.color, 0.2), sheenRoughness: 0.35 },
+      knit: { roughness: 1, normalMap: glitterNormal(), normalScale: new THREE.Vector2(0.4, 0.4) },
+      plaid: { roughness: 0.95 },
+      gold: { color: mix(o.color, '#d4a84a', 0.65), metalness: 0.75, roughness: 0.3, clearcoat: 0.6, env: 1.1 },
+    }[o.pattern] || {};
+    if (o.pattern === 'knit' || o.pattern === 'plaid') P.map = skirtTex(o);
+    else if (!P.color) P.color = o.color;
+    const m = new THREE.Mesh(disc, mat(root, env, { side: THREE.DoubleSide, metalness: 0, env: 0.25, ...P }));
+    m.receiveShadow = true;
+    root.add(m);
+    // trim around the edge
+    const trimR = 1 + (scallop ? 0.02 : 0);
+    if (o.pattern === 'velvet') {
+      const fur = new THREE.Mesh(geo('x-furtrim', () => new THREE.TorusGeometry(1, 0.055, 10, 120).rotateX(Math.PI / 2).scale(1, 0.7, 1).translate(0, 0.04, 0)), furMat(root, env, o.color2, 1.4));
+      root.add(fur);
+    } else {
+      const cord = new THREE.Mesh(geo(`x-cord|${trimR}`, () => new THREE.TorusGeometry(trimR, 0.014, 6, 160).rotateX(Math.PI / 2).translate(0, 0.022, 0)),
+        mat(root, env, o.pattern === 'gold' ? { color: o.color2, metalness: 1, roughness: 0.3 } : { color: o.color2, roughness: 0.7 }, THREE.MeshStandardMaterial));
+      root.add(cord);
+    }
+    if (o.pattern === 'gold') addGlints(root, 14, 9, 0.75, new THREE.Vector3(0, -0.72, 0), 0.06, (q) => q.y > 0.6);
+  },
+};
+function skirtTex(o) {
+  return canvasTex(`x-skirt|${o.pattern}|${o.color}|${o.color2}`, 1024, 1024, (c, S) => {
+    const h = S / 2;
+    c.fillStyle = o.color; c.fillRect(0, 0, S, S);
+    if (o.pattern === 'plaid') {
+      c.save(); c.translate(h, h); c.rotate(Math.PI / 4);
+      const u = S / 18;
+      c.fillStyle = rgba(o.color2, 0.5);
+      for (let i = -14; i <= 14; i += 2) { c.fillRect(i * u - u * 0.35, -S, u * 0.7, S * 2); c.fillRect(-S, i * u - u * 0.35, S * 2, u * 0.7); }
+      c.fillStyle = 'rgba(255,230,150,0.55)';
+      for (let i = -13; i <= 13; i += 2) { c.fillRect(i * u - 2, -S, 4, S * 2); c.fillRect(-S, i * u - 2, S * 2, 4); }
+      c.restore();
+    } else { // knit: V stitches in concentric rows + Fair-Isle accent bands
+      c.lineWidth = 5; c.lineCap = 'round'; c.lineJoin = 'round';
+      for (let b = 0; b < 22; b++) {
+        const k = 0.12 + (b / 21) * 0.88, n = Math.round(40 + 200 * k), tone = b === 7 || b === 15 ? o.color2 : shade(o.color, b % 2 ? 0.18 : -0.18);
+        c.strokeStyle = tone; c.beginPath();
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * TAU, x = h + Math.cos(a) * h * k, y = h + Math.sin(a) * h * k, ca = Math.cos(a), sa = Math.sin(a);
+          // V pointing outward, drawn in the local (radial, tangential) frame
+          const r0 = -7, r1 = 7, t0 = 6;
+          c.moveTo(x + ca * r0 - sa * t0, y + sa * r0 + ca * t0); c.lineTo(x + ca * r1, y + sa * r1); c.lineTo(x + ca * r0 + sa * t0, y + sa * r0 - ca * t0);
+        }
+        c.stroke();
+      }
+      c.fillStyle = o.color2;
+      const k = 0.12 + (11 / 21) * 0.88;
+      for (let i = 0; i < 36; i++) { const a = (i / 36) * TAU; c.save(); c.translate(h + Math.cos(a) * h * k, h + Math.sin(a) * h * k); c.rotate(a + Math.PI / 4); c.fillRect(-10, -10, 20, 20); c.restore(); }
+    }
+  });
+}
+
+function build3d(id, it, env) {
+  const root = new THREE.Group();
+  if (it.kind === 'strand') { STRAND3[id](root, env, it); return root; }
+  (POINT3[id] || FLOOR3[id])(root, env, it.opts);
+  root.scale.setScalar(it.size);
+  return root;
+}
+const _c = new THREE.Color();
+function update3d(obj, it, env) {
+  tick(obj, env);
+  obj.userData.anim?.(env.t || 0, it);
+  const ts = obj.userData.tinsel;
+  if (ts) { // shimmer: a travelling wave brightens a fraction of the blades
+    const t = (env.t || 0) * 2.2, { im, base, ph } = ts;
+    for (let i = 0; i < base.length; i++) { const k = Math.max(0, Math.sin(t + ph[i])); im.setColorAt(i, _c.setScalar(base[i] * (1 + 1.6 * k ** 12))); }
+    im.instanceColor.needsUpdate = true;
+  }
+}

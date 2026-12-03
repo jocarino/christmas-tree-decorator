@@ -1,4 +1,5 @@
 import { TAU, shade, rgba, rng, twinkle, circle, ellipse, softShadow, sphereShade, capAndLoop, pointIcon } from './draw-utils.js';
+import { THREE, geo, canvasTex, mat, tick, addGlints, loopGeo, glitterNormal } from './three-utils.js';
 
 const CAPS = { gold: '#d6b25e', silver: '#c9ccd2', copper: '#c27a4a' };
 const capOpt = { key: 'cap', label: 'Cap', type: 'select', choices: [{ value: 'gold', label: 'Gold' }, { value: 'silver', label: 'Silver' }, { value: 'copper', label: 'Copper' }] };
@@ -84,7 +85,9 @@ function bauble(id, name, opts, options, body, cfg = {}) {
   const seedBase = hash(id);
   const type = {
     id, name, category: 'baubles', kind: 'point', anchor: 'tree', snap: null, unique: false, layer: 'normal',
-    glow: !!cfg.glow, size: 22,
+    glow: !!cfg.glow, size: 0.065,
+    build3d: (it, env) => build3d(id, it, env),
+    update3d,
     opts: { cap: 'gold', ...opts },
     options: [...options, capOpt],
     draw(ctx, it, env) {
@@ -359,3 +362,289 @@ export const BAUBLES = [
     },
     { shade: { spec: 0.6 } }),
 ];
+
+// ======================= 3D =======================
+// Unit layout (scaled by item.size): hanger loop at the origin, cap below, body hanging down (−Y), pushed out (+Z).
+const W = 512, H = 256; // equirectangular pattern canvases: x = longitude, y = latitude (top = north pole)
+const FIN3 = {
+  gloss: { roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.04 },
+  satin: { roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.35 },
+  matte: { roughness: 0.9, clearcoat: 0 },
+};
+const CY = -1.34; // sphere centre (unit radius)
+const sphereGeo = () => geo('b-sphere', () => new THREE.SphereGeometry(1, 48, 32));
+const capGeo = () => geo('b-cap', () => new THREE.CylinderGeometry(0.2, 0.21, 0.24, 20).translate(0, -0.3, 0));
+
+/** Run fn at x, x−W, x+W so drawings wrap around the sphere seam. */
+const wrapX = (c, x, fn) => { for (const dx of [-W, 0, W]) { c.save(); c.translate(x + dx, 0); fn(); c.restore(); } };
+/** Fibonacci points over the whole sphere as canvas coords + latitude. */
+function fibAll(n, cb) {
+  const ga = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) {
+    const y = 1 - ((i + 0.5) / n) * 2, lat = Math.asin(y), lon = (i * ga) % TAU;
+    cb((lon / TAU) * W, (0.5 - lat / Math.PI) * H, lat, i);
+  }
+}
+const stretch = (lat) => Math.min(4, 1 / Math.max(0.25, Math.cos(lat)));
+function helixBands(c, n, width, slope, color, stroke) {
+  for (let i = 0; i < n; i++) {
+    const x0 = (i / n) * W;
+    wrapX(c, x0, () => {
+      c.beginPath(); c.moveTo(-slope * H / 2, 0); c.lineTo(-slope * H / 2 + width, 0); c.lineTo(slope * H / 2 + width, H); c.lineTo(slope * H / 2, H); c.closePath();
+      c.fillStyle = color; c.fill();
+      if (stroke) { c.strokeStyle = stroke; c.lineWidth = 3; c.stroke(); }
+    });
+  }
+}
+function crackPaint(c, style, lw) {
+  const R = rng(4242);
+  c.strokeStyle = style; c.lineCap = 'round'; c.lineJoin = 'round';
+  const crack = (x, y, a, len, w, depth) => {
+    c.lineWidth = w; c.beginPath(); c.moveTo(x, y);
+    for (let i = 0; i < 8; i++) {
+      a += (R() - 0.5) * 1.1; x += Math.cos(a) * len / 8; y += Math.sin(a) * len / 8 * 0.6; c.lineTo(x, y);
+      if (depth < 2 && R() < 0.35) { c.stroke(); crack(x, y, a + (R() < 0.5 ? 1 : -1) * (0.6 + R() * 0.6), len * 0.45, w * 0.6, depth + 1); c.lineWidth = w; c.beginPath(); c.moveTo(x, y); }
+    }
+    c.stroke();
+  };
+  const starts = [[0, 110, 0.15, 560, lw], [150, 30, 1.2, 260, lw * 0.7], [330, 210, -1.1, 280, lw * 0.7], [260, 70, 0.4, 300, lw * 0.8]];
+  for (const [x, y, a, len, w] of starts) crack(x, y, a, len, w, 0);
+}
+
+/** Pattern painters: (ctx, o) → paints the colour map. mask(ctx, o) paints metal areas white (metalnessMap). */
+const PAINT = {
+  'candy-stripe': { map: (c, o) => { c.fillStyle = o.color2; c.fillRect(0, 0, W, H); helixBands(c, 8, W / 8 * 0.42, 1.1, o.color); } },
+  'polka-dot': { map: (c, o) => { c.fillStyle = o.color; c.fillRect(0, 0, W, H); c.fillStyle = o.color2; fibAll(90, (x, y, lat) => wrapX(c, x, () => { ellipse(c, 0, y, 10 * stretch(lat), 10); c.fill(); })); } },
+  kintsugi: {
+    map: (c, o) => { c.fillStyle = o.color; c.fillRect(0, 0, W, H); crackPaint(c, o.color2, 6); },
+    mask: (c) => { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); crackPaint(c, '#fff', 6); },
+  },
+  swirl: { map: (c, o) => { c.fillStyle = o.color2; c.fillRect(0, 0, W, H); helixBands(c, 3, W / 3 * 0.45, 2.4, o.color, '#e2bd62'); } },
+  'snowflake-print': {
+    map: (c, o) => {
+      c.fillStyle = o.color; c.fillRect(0, 0, W, H); c.strokeStyle = o.color2;
+      fibAll(26, (x, y, lat, i) => wrapX(c, x, () => { c.translate(0, y); c.scale(stretch(lat), 1); c.rotate(i); flake(c, i % 3 ? 11 : 17, 2.2); }));
+    },
+  },
+  tartan: {
+    map: (c, o) => {
+      c.fillStyle = o.color; c.fillRect(0, 0, W, H);
+      const u = W / 16, v = H / 8;
+      c.fillStyle = rgba(o.color2, 0.55);
+      for (let i = 0; i < 16; i += 2) c.fillRect(i * u + u * 0.1, 0, u * 0.8, H);
+      for (let j = 0; j < 8; j += 2) c.fillRect(0, j * v + v * 0.1, W, v * 0.8);
+      c.fillStyle = 'rgba(0,0,0,0.25)';
+      for (let i = 0; i < 16; i += 2) c.fillRect(i * u + u * 0.38, 0, u * 0.24, H);
+      for (let j = 0; j < 8; j += 2) c.fillRect(0, j * v + v * 0.38, W, v * 0.24);
+      c.fillStyle = 'rgba(255,225,140,0.75)';
+      for (let i = 1; i < 16; i += 2) c.fillRect(i * u + u * 0.45, 0, 2, H);
+      for (let j = 1; j < 8; j += 2) c.fillRect(0, j * v + v * 0.45, W, 2);
+    },
+  },
+  ombre: { map: (c, o) => { const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, o.color); g.addColorStop(0.2, o.color); g.addColorStop(0.9, o.color2); c.fillStyle = g; c.fillRect(0, 0, W, H); } },
+  'glitter-band': {
+    map: (c, o) => {
+      c.fillStyle = o.color; c.fillRect(0, 0, W, H);
+      c.fillStyle = o.color2; c.fillRect(0, H * 0.4, W, H * 0.2);
+      const R = rng(9);
+      for (let i = 0; i < 2600; i++) { c.fillStyle = shade(o.color2, R() < 0.5 ? 0.55 : -0.4); c.fillRect(R() * W, H * 0.4 + R() * H * 0.2, 1.5, 1.5); }
+      c.fillStyle = shade(o.color2, 0.35); c.fillRect(0, H * 0.4 - 2, W, 3); c.fillRect(0, H * 0.6 - 1, W, 3);
+    },
+    mask: (c) => { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.fillStyle = '#fff'; c.fillRect(0, H * 0.4 - 2, W, H * 0.2 + 4); },
+  },
+  'holly-painted': {
+    map: (c, o) => {
+      c.fillStyle = o.color; c.fillRect(0, 0, W, H);
+      for (const x0 of [0, W / 4, W / 2, (3 * W) / 4]) wrapX(c, x0 + 40, () => {
+        c.translate(0, H * 0.55);
+        c.scale(1.5, 1.5);
+        for (const [a, len] of [[-2.6, 58], [-0.4, 62], [0.9, 46]]) { c.save(); c.rotate(a); hollyLeaf(c, len, 17, o.color2); c.restore(); }
+        for (const [x, y] of [[0, 0], [11, -6], [2, -13]]) { const g = c.createRadialGradient(x - 2, y - 2, 0, x, y, 8); g.addColorStop(0, '#ff6b6b'); g.addColorStop(1, '#a3101c'); c.fillStyle = g; circle(c, x, y, 7); c.fill(); }
+      });
+      c.fillStyle = '#c99a3c'; c.fillRect(0, H * 0.2, W, 4);
+    },
+    mask: (c) => { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.fillStyle = '#fff'; c.fillRect(0, H * 0.2, W, 4); },
+  },
+  'mercury-glass': {
+    map: (c, o) => {
+      c.fillStyle = o.color; c.fillRect(0, 0, W, H);
+      const R = rng(31);
+      for (let i = 0; i < 70; i++) {
+        const x = R() * W, y = R() * H, s = 8 + R() * 34, dark = R() < 0.6;
+        wrapX(c, x, () => { const g = c.createRadialGradient(0, y, 0, 0, y, s); g.addColorStop(0, dark ? 'rgba(60,45,25,0.6)' : 'rgba(255,255,250,0.7)'); g.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = g; c.fillRect(-s, y - s, s * 2, s * 2); });
+      }
+    },
+  },
+  'frosted-glass': {
+    map: (c, o) => {
+      c.fillStyle = o.color; c.fillRect(0, 0, W, H);
+      const R = rng(5);
+      c.fillStyle = 'rgba(255,255,255,0.8)';
+      for (let i = 0; i < 900; i++) c.fillRect(R() * W, R() * H, 1.5, 1.5);
+      c.strokeStyle = '#ffffff';
+      fibAll(10, (x, y, lat, i) => wrapX(c, x, () => { c.translate(0, y); c.scale(stretch(lat), 1); flake(c, 22, 3); }));
+    },
+  },
+  teardrop: {
+    map: (c, o) => {
+      c.fillStyle = o.color; c.fillRect(0, 0, W, H);
+      c.fillStyle = o.color2;
+      for (let i = 0; i < 8; i++) c.fillRect((i / 8) * W, 0, 4, H);
+      for (const y of [0.3, 0.62]) c.fillRect(0, H * y, W, 7);
+    },
+    mask: (c) => {
+      c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.fillStyle = '#fff';
+      for (let i = 0; i < 8; i++) c.fillRect((i / 8) * W, 0, 4, H);
+      for (const y of [0.3, 0.62]) c.fillRect(0, H * y, W, 7);
+    },
+  },
+};
+const optKey = (o) => [o.color, o.color2].join('|');
+const patTex = (id, o, which) => canvasTex(`b|${id}|${which}|${which === 'mask' ? '' : optKey(o)}`, W, H, (c) => PAINT[id][which](c, o), which !== 'mask');
+
+/** Material parameters per bauble (unit-less), given its options. */
+const MAT = {
+  'glossy-red': (o) => ({ color: o.color, ...FIN3[o.finish || 'gloss'] }),
+  'matte-navy': (o) => ({ color: o.color, ...FIN3[o.finish || 'matte'] }),
+  'glitter-gold': (o) => { const n = glitterNormal(); return { color: o.color, metalness: 0.9, roughness: 0.38, normalMap: n, normalScale: new THREE.Vector2(1.2, 1.2), env: 1.2 }; },
+  'candy-stripe': () => ({ ...FIN3.gloss }),
+  'polka-dot': (o) => ({ ...FIN3[o.finish || 'gloss'] }),
+  disco: (o) => ({ color: o.color, metalness: 1, roughness: 0.04, env: 1.4 }),
+  'frosted-glass': (o) => ({ transmission: 0.75, roughness: 0.55, thickness: 1.2, ior: 1.4, attenuationColor: o.color, attenuationDistance: 1.2, sheen: 0.8, sheenColor: '#ffffff', sheenRoughness: 0.5 }),
+  kintsugi: () => ({ roughness: 0.35, metalness: 1, clearcoat: 0.6 }),
+  swirl: () => ({ ...FIN3.gloss }),
+  'snowflake-print': () => ({ ...FIN3.satin }),
+  'mercury-glass': () => ({ metalness: 1, roughness: 0.22, env: 1.2 }),
+  tartan: (o) => ({ ...FIN3[o.finish || 'satin'] }),
+  ombre: (o) => ({ ...FIN3[o.finish || 'gloss'] }),
+  'metallic-teal': (o) => ({ color: o.color, metalness: 1, roughness: 0.16, env: 1.3 }),
+  pearl: (o) => ({ color: new THREE.Color(o.color).multiplyScalar(0.8), roughness: 0.32, iridescence: 1, iridescenceIOR: 2.0, iridescenceThicknessRange: [300, 700], sheen: 0.5, sheenColor: '#ffc8e4', clearcoat: 0.8, clearcoatRoughness: 0.15, env: 0.8 }),
+  'glitter-band': () => ({ roughness: 0.3, metalness: 1, clearcoat: 1, clearcoatRoughness: 0.05 }),
+  'holly-painted': () => ({ roughness: 0.3, metalness: 1, clearcoat: 1, clearcoatRoughness: 0.08 }),
+  teardrop: () => ({ roughness: 0.18, metalness: 1, clearcoat: 1, clearcoatRoughness: 0.05 }),
+  sequin: (o) => ({ color: new THREE.Color(o.color).multiplyScalar(0.35), roughness: 0.6 }),
+  'snow-globe': () => ({ transmission: 1, roughness: 0.02, thickness: 0.15, ior: 1.45, color: '#f4fbff', clearcoat: 1, env: 1.2 }),
+};
+
+// --- special geometries ---
+const teardropGeo = () => geo('b-tear', () => {
+  const pts = [];
+  for (let i = 0; i <= 40; i++) { const t = i / 40; pts.push(new THREE.Vector2(0.92 * Math.sin(Math.PI * Math.pow(t, 1.94)) + (i === 0 || i === 40 ? 0 : 0.001), -2.55 * (1 - t))); }
+  return new THREE.LatheGeometry(pts, 40);
+});
+/** Mirror tiles: one flat quad per lat/lon cell with a gap for the grout and a jittered normal so tiles flash individually. */
+const discoGeo = () => geo('b-disco', () => {
+  const pos = [], nor = [], R = rng(77), rows = 14, gap = 0.012;
+  const P = (lat, lon) => new THREE.Vector3(Math.cos(lat) * Math.sin(lon), Math.sin(lat), Math.cos(lat) * Math.cos(lon));
+  for (let i = 0; i < rows; i++) {
+    const la0 = -Math.PI / 2 + (i / rows) * Math.PI + gap, la1 = la0 + Math.PI / rows - gap * 2, cols = Math.max(5, Math.round(Math.cos((la0 + la1) / 2) * 30));
+    for (let j = 0; j < cols; j++) {
+      const lo0 = (j / cols) * TAU + gap, lo1 = lo0 + TAU / cols - gap * 2;
+      const a = P(la0, lo0), b = P(la0, lo1), c = P(la1, lo1), d = P(la1, lo0);
+      const n = P((la0 + la1) / 2, (lo0 + lo1) / 2).add(new THREE.Vector3(R() - 0.5, R() - 0.5, R() - 0.5).multiplyScalar(0.12)).normalize();
+      for (const v of [a, b, c, a, c, d]) { pos.push(v.x, v.y, v.z); nor.push(n.x, n.y, n.z); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  return g;
+});
+const sequinGeo = () => geo('b-sequin', () => new THREE.CircleGeometry(0.15, 10).translate(0, 0, 1.0));
+
+function build3d(id, it, env) {
+  const o = it.opts, root = new THREE.Group(), body = new THREE.Group();
+  root.add(body);
+  body.position.z = 0.45;
+  const p = MAT[id](o);
+  if (PAINT[id]) {
+    p.map = patTex(id, o, 'map');
+    if (PAINT[id].mask) p.metalnessMap = patTex(id, o, 'mask');
+    else if (p.metalness == null) p.metalness = 0;
+  }
+  const m = mat(root, env, p);
+  // cap + loop
+  const metal = mat(root, env, { color: CAPS[o.cap] || CAPS.gold, metalness: 1, roughness: 0.28 }, THREE.MeshStandardMaterial);
+  const loop = new THREE.Mesh(loopGeo(), metal);
+  loop.position.y = -0.08;
+  const cap = new THREE.Mesh(capGeo(), metal);
+  body.add(loop, cap);
+  const seed = hash(id) + (it.id | 0) * 977;
+  const c = new THREE.Vector3(0, CY, 0);
+
+  if (id === 'teardrop') {
+    const mesh = new THREE.Mesh(teardropGeo(), m);
+    mesh.position.y = -0.36;
+    const tipM = mat(root, env, { color: o.color2, metalness: 1, roughness: 0.2 }, THREE.MeshStandardMaterial);
+    const tip = new THREE.Mesh(sphereGeo(), tipM);
+    tip.scale.setScalar(0.1); tip.position.y = -2.93;
+    body.add(mesh, tip);
+  } else if (id === 'disco') {
+    const tiles = new THREE.Mesh(discoGeo(), m), grout = new THREE.Mesh(sphereGeo(), mat(root, env, { color: '#202024', roughness: 0.8 }, THREE.MeshStandardMaterial));
+    tiles.position.copy(c); grout.position.copy(c); grout.scale.setScalar(0.985);
+    body.add(tiles, grout);
+    addGlints(body, 7, seed, 1, c, 0.8);
+  } else if (id === 'sequin') {
+    const base = new THREE.Mesh(sphereGeo(), m);
+    base.position.copy(c); base.scale.setScalar(0.97);
+    const fib = [], n = 240, ga = Math.PI * (3 - Math.sqrt(5)), R = rng(seed);
+    const sm = mat(root, env, { color: o.color, metalness: 0.85, roughness: 0.18, side: THREE.DoubleSide, env: 1.2 }, THREE.MeshStandardMaterial);
+    const inst = new THREE.InstancedMesh(sequinGeo(), sm, n), q = new THREE.Quaternion(), e = new THREE.Euler(), m4 = new THREE.Matrix4(), dir = new THREE.Vector3(), Z = new THREE.Vector3(0, 0, 1);
+    for (let i = 0; i < n; i++) {
+      const y = 1 - ((i + 0.5) / n) * 2, rr = Math.sqrt(1 - y * y), a = i * ga;
+      dir.set(Math.cos(a) * rr, y, Math.sin(a) * rr);
+      q.setFromUnitVectors(Z, dir).multiply(new THREE.Quaternion().setFromEuler(e.set((R() - 0.5) * 0.5, (R() - 0.5) * 0.5, 0)));
+      inst.setMatrixAt(i, m4.compose(c, q, new THREE.Vector3(1, 1, 1)));
+    }
+    body.add(base, inst);
+    addGlints(body, 6, seed, 1, c, 0.6);
+  } else if (id === 'snow-globe') {
+    const shell = new THREE.Mesh(sphereGeo(), m);
+    shell.position.copy(c);
+    const inner = new THREE.Group();
+    inner.position.copy(c);
+    const snowM = mat(root, env, { color: '#ffffff', roughness: 0.9 }, THREE.MeshStandardMaterial);
+    const drift = new THREE.Mesh(geo('b-drift', () => new THREE.SphereGeometry(0.9, 32, 12, 0, TAU, Math.PI * 0.62, Math.PI * 0.38)), snowM);
+    const lid = new THREE.Mesh(geo('b-driftTop', () => new THREE.CircleGeometry(0.73, 32).rotateX(-Math.PI / 2).translate(0, -0.56, 0)), snowM);
+    const treeM = mat(root, env, { color: o.color, roughness: 0.7 }, THREE.MeshStandardMaterial);
+    for (let i = 0; i < 3; i++) {
+      const cone = new THREE.Mesh(geo('b-cone', () => new THREE.ConeGeometry(1, 1, 12)), treeM);
+      cone.scale.set(0.34 - i * 0.08, 0.32, 0.34 - i * 0.08); cone.position.y = -0.38 + i * 0.2;
+      inner.add(cone);
+    }
+    const star = new THREE.Mesh(sphereGeo(), mat(root, env, { color: '#ffd34d', emissive: '#ffb020', glow: 2 }, THREE.MeshStandardMaterial));
+    star.scale.setScalar(0.05); star.position.y = 0.12;
+    const flakes = new THREE.InstancedMesh(geo('b-flake', () => new THREE.IcosahedronGeometry(0.03, 0)), snowM, 36);
+    flakes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    const R = rng(seed), data = [];
+    for (let i = 0; i < 36; i++) { const a = R() * TAU, d = Math.sqrt(R()) * 0.6; data.push([Math.cos(a) * d, Math.sin(a) * d, R(), 0.06 + R() * 0.1, 0.6 + R() * 0.8]); }
+    flakes.userData.snow = data;
+    inner.add(drift, lid, star, flakes);
+    root.userData.snow = flakes;
+    body.add(inner, shell);
+  } else {
+    const mesh = new THREE.Mesh(sphereGeo(), m);
+    mesh.position.copy(c);
+    body.add(mesh);
+    if (id === 'glitter-gold') addGlints(body, 8, seed, 1, c, 0.7);
+    if (id === 'glitter-band') addGlints(body, 6, seed, 1, c, 0.6, (q) => Math.abs(q.y) < 0.28);
+    if (id === 'kintsugi') addGlints(body, 3, seed, 1, c, 0.5);
+  }
+  root.scale.setScalar(it.size);
+  return root;
+}
+
+const _m4 = new THREE.Matrix4();
+function update3d(obj, it, env) {
+  tick(obj, env);
+  const flakes = obj.userData.snow;
+  if (flakes) {
+    const t = env.t || 0;
+    flakes.userData.snow.forEach(([x, z, ph, sp, s], i) => {
+      const y = 0.55 - ((ph + t * sp) % 1) * 1.05;
+      _m4.makeScale(s, s, s).setPosition(x + Math.sin(t * 1.3 + ph * 9) * 0.05, y, z);
+      flakes.setMatrixAt(i, _m4);
+    });
+    flakes.instanceMatrix.needsUpdate = true;
+  }
+}

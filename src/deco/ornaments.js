@@ -1,6 +1,8 @@
 // Flat cut-out ornaments (wood / painted / glitter / gold foil / acrylic) that can carry a photo.
 // Every shape is ONE Path2D in a unit box (-50..50) used for fill, image clip, border and shadow.
 // Drawing happens in unit space (ctx.scale(size / 50)), so pixel widths are divided by k.
+// In 3D (ornaments3d.js) the same outline is extruded into a slab and the face is painted by drawFace().
+import { buildOrnament3d, updateOrnament3d } from './ornaments3d.js';
 
 const TAU = Math.PI * 2;
 
@@ -265,6 +267,76 @@ function drawHanger(ctx, [hx, hy]) {
   ctx.restore();
 }
 
+// Face contents; caller has clipped to the shape path (unit space).
+function drawSurface(ctx, shape, o, img, finish, t) {
+  const path = shape.path ||= new Path2D(shape.d);
+  ctx.globalAlpha = finish === 'acrylic' ? 0.82 : 1;
+  ctx.fillStyle = o.fill || shape.fill; ctx.fillRect(-60, -60, 120, 120);
+  if (img) drawImage(ctx, img, o);
+  else shape.details?.(ctx, path);
+  ctx.globalAlpha = 1;
+
+  if (finish === 'wood' && !img) {
+    for (let i = 0; i < 9; i++) line(ctx, 'rgba(110,60,20,.12)', 1.2, () => { const y = -48 + i * 12; ctx.moveTo(-55, y); ctx.bezierCurveTo(-20, y + 5, 10, y - 5, 55, y + 2); });
+  } else if (finish === 'painted') {
+    const g = ctx.createRadialGradient(-22, -26, 2, -10, -10, 75);
+    g.addColorStop(0, 'rgba(255,255,255,.32)'); g.addColorStop(0.45, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(0,0,0,.22)');
+    ctx.fillStyle = g; ctx.fillRect(-60, -60, 120, 120);
+  } else if (finish === 'gold') {
+    ctx.globalCompositeOperation = img ? 'source-over' : 'overlay';
+    ctx.globalAlpha = img ? 0.18 : 0.75;
+    ctx.fillStyle = goldGrad(ctx, t); ctx.fillRect(-60, -60, 120, 120);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  } else if (finish === 'acrylic') {
+    const s = ((t * 0.18) % 1.6) * 160 - 110; // highlight sweep crossing every ~9 s
+    const g = ctx.createLinearGradient(s - 20, s - 60, s + 20, s - 20);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(-60, -60, 120, 120);
+    ctx.fillStyle = 'rgba(255,255,255,.28)'; ctx.beginPath(); ctx.ellipse(-18, -26, 20, 9, -0.6, 0, TAU); ctx.fill();
+  }
+  if (finish === 'glitter') {
+    for (let i = 0; i < (img ? 10 : 34); i++) {
+      const tw = Math.sin(t * 3 + i * 1.7);
+      if (tw > 0.2) sparkle(ctx, rand(i) * 100 - 50, rand(i + 99) * 100 - 50, 1.5 + rand(i + 7) * 3, (tw - 0.2) * 1.2);
+    }
+  }
+}
+
+function drawText(ctx, shape, o, px) {
+  const text = (o.text || '').trim();
+  if (text) {
+    ctx.save();
+    let fs = 22;
+    ctx.font = `800 ${fs}px "Trebuchet MS", system-ui, sans-serif`;
+    fs = Math.max(7, Math.min(fs, (fs * 78) / ctx.measureText(text).width));
+    ctx.font = `800 ${fs}px "Trebuchet MS", system-ui, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round'; ctx.lineWidth = fs * 0.22 + px; ctx.strokeStyle = 'rgba(40,20,10,.85)';
+    const y = shape.textY ?? 4;
+    ctx.strokeText(text, 0, y);
+    ctx.fillStyle = '#fff'; ctx.fillText(text, 0, y);
+    ctx.restore();
+  }
+}
+
+// 3D face texture: frame colour bleeds past the outline (bevel), border is painted INSIDE the outline.
+function drawFace(ctx, shape, o, img) {
+  const path = shape.path ||= new Path2D(shape.d);
+  const finish = o.finish || shape.finish, frame = o.frame || shape.frame, b = Math.max(0, +o.border || 0) * 1.5;
+  ctx.fillStyle = frame; ctx.fillRect(-50, -50, 100, 100);
+  ctx.save();
+  ctx.clip(path);
+  ctx.fillStyle = frame; ctx.fillRect(-50, -50, 100, 100);
+  drawSurface(ctx, shape, o, img, finish, 0);
+  if (b) {
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = finish === 'gold' ? goldGrad(ctx, 0) : frame; ctx.lineWidth = b * 2; ctx.stroke(path);
+    if (finish === 'wood') { ctx.strokeStyle = 'rgba(60,30,10,.35)'; ctx.lineWidth = 1.2; ctx.setLineDash([6, 3]); ctx.stroke(path); ctx.setLineDash([]); }
+  }
+  ctx.restore();
+  drawText(ctx, shape, o, 0.5);
+}
+
 function drawOrnament(ctx, shape, size, o, env) {
   const path = shape.path ||= new Path2D(shape.d);
   const k = size / 50, px = 1 / k, t = env.t || 0, finish = o.finish || shape.finish;
@@ -305,59 +377,15 @@ function drawOrnament(ctx, shape, size, o, env) {
   // 2. surface (clipped to the same path)
   ctx.save();
   ctx.clip(path);
-  ctx.globalAlpha = finish === 'acrylic' ? 0.82 : 1;
-  ctx.fillStyle = o.fill || shape.fill; ctx.fillRect(-60, -60, 120, 120);
-  if (img) drawImage(ctx, img, o);
-  else shape.details?.(ctx, path);
-  ctx.globalAlpha = 1;
-
-  if (finish === 'wood' && !img) {
-    for (let i = 0; i < 9; i++) line(ctx, 'rgba(110,60,20,.12)', 1.2, () => { const y = -48 + i * 12; ctx.moveTo(-55, y); ctx.bezierCurveTo(-20, y + 5, 10, y - 5, 55, y + 2); });
-  } else if (finish === 'painted') {
-    const g = ctx.createRadialGradient(-22, -26, 2, -10, -10, 75);
-    g.addColorStop(0, 'rgba(255,255,255,.32)'); g.addColorStop(0.45, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(0,0,0,.22)');
-    ctx.fillStyle = g; ctx.fillRect(-60, -60, 120, 120);
-  } else if (finish === 'gold') {
-    ctx.globalCompositeOperation = img ? 'source-over' : 'overlay';
-    ctx.globalAlpha = img ? 0.18 : 0.75;
-    ctx.fillStyle = goldGrad(ctx, t); ctx.fillRect(-60, -60, 120, 120);
-    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-  } else if (finish === 'acrylic') {
-    const s = ((t * 0.18) % 1.6) * 160 - 110; // highlight sweep crossing every ~9 s
-    const g = ctx.createLinearGradient(s - 20, s - 60, s + 20, s - 20);
-    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g; ctx.fillRect(-60, -60, 120, 120);
-    ctx.fillStyle = 'rgba(255,255,255,.28)'; ctx.beginPath(); ctx.ellipse(-18, -26, 20, 9, -0.6, 0, TAU); ctx.fill();
-  }
-  if (finish === 'glitter') {
-    for (let i = 0; i < (img ? 10 : 34); i++) {
-      const tw = Math.sin(t * 3 + i * 1.7);
-      if (tw > 0.2) sparkle(ctx, rand(i) * 100 - 50, rand(i + 99) * 100 - 50, 1.5 + rand(i + 7) * 3, (tw - 0.2) * 1.2);
-    }
-  }
+  drawSurface(ctx, shape, o, img, finish, t);
   ctx.restore();
-
-  // 3. optional text, outlined for readability
-  const text = (o.text || '').trim();
-  if (text) {
-    ctx.save();
-    let fs = 22;
-    ctx.font = `800 ${fs}px "Trebuchet MS", system-ui, sans-serif`;
-    fs = Math.max(7, Math.min(fs, (fs * 78) / ctx.measureText(text).width));
-    ctx.font = `800 ${fs}px "Trebuchet MS", system-ui, sans-serif`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round'; ctx.lineWidth = fs * 0.22 + px; ctx.strokeStyle = 'rgba(40,20,10,.85)';
-    const y = shape.textY ?? 4;
-    ctx.strokeText(text, 0, y);
-    ctx.fillStyle = '#fff'; ctx.fillText(text, 0, y);
-    ctx.restore();
-  }
+  drawText(ctx, shape, o, px);
   ctx.restore();
 }
 
 export const ORNAMENTS = SHAPES.map((s) => ({
   id: s.id, name: s.name, category: 'ornaments', kind: 'point', anchor: 'tree', snap: null,
-  unique: false, layer: 'normal', glow: false, size: 24,
+  unique: false, layer: 'normal', glow: false, size: 0.07,
   opts: { image: null, fit: 'cover', zoom: 1, offsetX: 0, offsetY: 0, fill: s.fill, frame: s.frame, border: s.border, finish: s.finish, text: '' },
   options: OPTIONS,
   icon(ctx, size, t) {
@@ -365,5 +393,6 @@ export const ORNAMENTS = SHAPES.map((s) => ({
     drawOrnament(ctx, s, size * 0.36, { fill: s.fill, frame: s.frame, border: s.border, finish: s.finish }, { t });
     ctx.restore();
   },
-  draw(ctx, item, env) { drawOrnament(ctx, s, item.size, item.opts, env); },
+  build3d(item, env) { return buildOrnament3d(s, item, env, (ctx, img) => drawFace(ctx, s, item.opts, img)); },
+  update3d(obj, item, env) { updateOrnament3d(obj, item, env); },
 }));

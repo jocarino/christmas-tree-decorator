@@ -1,5 +1,6 @@
 import { TAU, shade, rgba, mix, circle, ellipse, starPath, facetStar, softShadow, pointIcon } from './draw-utils.js';
 import { glint } from './baubles.js';
+import { THREE, geo, mat, tick, glowSprite, raysTexture, facetStarGeo, makeBow, snowflakeGeo, glitterNormal } from './three-utils.js';
 
 const col = (key = 'color', label = 'Colour') => ({ key, label, type: 'color' });
 const glowOpt = { key: 'glowAmt', label: 'Glow', type: 'range', min: 0, max: 2, step: 0.05 };
@@ -26,7 +27,9 @@ function socket(ctx, r, metal = '#c9a24e') {
 function topper(id, name, opts, options, draw, cfg = {}) {
   const t = {
     id, name, category: 'toppers', kind: 'point', anchor: 'tree', snap: 'top', unique: true, layer: 'normal',
-    glow: !!cfg.glow, size: 54, opts, options,
+    glow: !!cfg.glow, size: 0.16, opts, options,
+    build3d: (it, env) => build3d(id, it, env),
+    update3d,
     draw(ctx, it, env) {
       const r = it.size, o = it.opts;
       if (env.pass === 'glow') {
@@ -339,3 +342,171 @@ export const TOPPERS = [
     },
     { dy: -0.4, ext: 0.85 }),
 ];
+
+// ======================= 3D =======================
+// Unit layout (scaled by item.size): origin = tree tip, a socket reaches ~0.3 down over the tip, the topper rises up (+Y).
+const socketGeo = () => geo('t-socket', () => new THREE.CylinderGeometry(0.075, 0.05, 0.44, 16, 1, true).translate(0, -0.1, 0));
+const socket3 = (root, env, metal = '#c9a24e') => new THREE.Mesh(socketGeo(), mat(root, env, { color: metal, metalness: 1, roughness: 0.3, side: THREE.DoubleSide }, THREE.MeshStandardMaterial));
+const g1 = (o) => o.glowAmt ?? 1;
+const whiten = (c, k) => new THREE.Color(c).lerp(new THREE.Color('#ffffff'), k);
+/** Polished metal that also glows (bloom) at night. */
+const glowMetal = (root, env, o, glow, extra = {}) => mat(root, env, { color: o.color, metalness: 1, roughness: 0.2, emissive: o.color, glow, flatShading: true, ...extra });
+
+function star(root, env, o, n, ri, y = 0.62) {
+  const m = new THREE.Mesh(geo(`t-star${n}`, () => facetStarGeo(Array(n).fill(0.6), 0.6 * ri, 0.14)), glowMetal(root, env, o, 0.55 * g1(o)));
+  m.position.y = y;
+  const halo = glowSprite(root, whiten(o.color, 0.4), 2.6, 0.7 * g1(o));
+  halo.position.set(0, y, 0.05);
+  root.add(socket3(root, env), m, halo);
+}
+
+const MOR_GEO = () => geo('t-moravian', () => {
+  const parts = [new THREE.IcosahedronGeometry(0.19, 1)];
+  const up = new THREE.Vector3(0, 1, 0);
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+    const n = Math.abs(x) + Math.abs(y) + Math.abs(z);
+    if (!n) continue;
+    const tri = n === 3, len = tri ? 0.5 : 0.62, d = new THREE.Vector3(x, y, z).normalize();
+    const c = new THREE.ConeGeometry(tri ? 0.1 : 0.12, len, tri ? 3 : 4).translate(0, len / 2 + 0.12, 0);
+    c.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, d));
+    parts.push(c);
+  }
+  const flat = parts.map((g) => { g = g.index ? g.toNonIndexed() : g; g.deleteAttribute('uv'); g.deleteAttribute('normal'); return g; });
+  const pos = [];
+  for (const g of flat) pos.push(...g.attributes.position.array);
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.computeVertexNormals(); // non-indexed → flat facets
+  return out;
+});
+
+/** Lathe from (radius, y) pairs listed bottom → top. */
+const lathe = (key, pts, seg = 40) => geo(key, () => new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), seg));
+const finialProfile = () => {
+  const p = [[0.001, -0.34], [0.05, -0.3], [0.07, 0.04]];
+  const ball = (cy, rx, ry, from, to) => { for (let i = 0; i <= 14; i++) { const a = from + (to - from) * (i / 14); p.push([Math.max(0.045, Math.cos(a) * rx), cy + Math.sin(a) * ry]); } };
+  ball(0.3, 0.27, 0.23, -1.25, 1.3);
+  p.push([0.055, 0.58]);
+  ball(0.75, 0.16, 0.15, -1.2, 1.25);
+  p.push([0.045, 0.93], [0.035, 1.05], [0.02, 1.3], [0.001, 1.55]);
+  return p;
+};
+const hatGeo = () => geo('t-hat', () => {
+  const g = new THREE.LatheGeometry([[0.47, -0.12], [0.4, 0.15], [0.3, 0.45], [0.18, 0.75], [0.07, 1.0], [0.001, 1.12]].map(([x, y]) => new THREE.Vector2(x, y)), 40, 0, Math.PI * 2);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { // bend the tip over to the side and let it droop
+    const h = Math.max(0, p.getY(i)) / 1.12;
+    p.setX(i, p.getX(i) + 0.55 * h ** 2.2);
+    p.setY(i, p.getY(i) - 0.3 * h ** 3);
+  }
+  g.computeVertexNormals();
+  return g;
+});
+const wingGeo = () => geo('t-wing', () => {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.bezierCurveTo(0.15, 0.35, 0.45, 0.5, 0.62, 0.42);
+  for (let i = 0; i < 5; i++) { const k = i / 5, x = 0.62 - k * 0.5, y = 0.42 - k * 0.75; s.quadraticCurveTo(x - 0.02, y - 0.12, x - 0.1, y - 0.15); }
+  s.quadraticCurveTo(0.08, -0.25, 0, 0);
+  return new THREE.ShapeGeometry(s, 8);
+});
+
+const BUILD = {
+  star5: (root, env, o) => star(root, env, o, 5, 0.45),
+  star8: (root, env, o) => star(root, env, o, 8, 0.5),
+  bethlehem(root, env, o) {
+    const y = 0.85, m = glowMetal(root, env, o, 1.1 * g1(o), { roughness: 0.15 });
+    const s = new THREE.Mesh(geo('t-beth', () => facetStarGeo([0.42, 0.46, 1.15, 0.46], 0.1, 0.11)), m);
+    const s2 = new THREE.Mesh(geo('t-beth2', () => facetStarGeo([0.3, 0.3, 0.3, 0.3], 0.07, 0.08).rotateZ(Math.PI / 4)), m);
+    s.position.set(0, y, 0.12); s2.position.set(0, y, 0.11);
+    const halo = glowSprite(root, whiten(o.color, 0.3), 2.2, g1(o)); halo.position.set(0, y, 0.15);
+    const tail = glowSprite(root, o.color, 1, 0.6 * g1(o)); tail.scale.set(0.3, 1.8, 1); tail.position.set(0, y - 0.6, 0.14);
+    root.add(socket3(root, env), s, s2, halo, tail);
+  },
+  angel(root, env, o) {
+    const robeM = mat(root, env, { color: o.color, roughness: 0.6, sheen: 1, sheenColor: '#ffffff', side: THREE.DoubleSide, emissive: '#fff2d6', glow: 0.12 * g1(o) });
+    const gold = mat(root, env, { color: o.color2, metalness: 1, roughness: 0.25, emissive: o.color2, glow: 0.9 * g1(o) }, THREE.MeshStandardMaterial);
+    const hairM = mat(root, env, { color: o.color2, roughness: 0.5, sheen: 1, sheenColor: whiten(o.color2, 0.5) });
+    const skin = mat(root, env, { color: '#f2c9a8', roughness: 0.6 }, THREE.MeshStandardMaterial);
+    const wingM = mat(root, env, { color: '#ffffff', roughness: 0.55, sheen: 1, sheenColor: '#dfe6ff', side: THREE.DoubleSide, emissive: '#ffffff', glow: 0.1 * g1(o) });
+    const robe = new THREE.Mesh(lathe('t-robe', [[0.44, -0.3], [0.4, -0.2], [0.26, 0.1], [0.16, 0.4], [0.12, 0.6], [0.001, 0.64]]), robeM);
+    const hem = new THREE.Mesh(geo('t-hem', () => new THREE.TorusGeometry(0.43, 0.022, 8, 40).rotateX(Math.PI / 2).translate(0, -0.29, 0)), gold);
+    const belt = new THREE.Mesh(geo('t-belt', () => new THREE.TorusGeometry(0.2, 0.018, 8, 32).rotateX(Math.PI / 2).translate(0, 0.25, 0)), gold);
+    const sph = geo('t-sph', () => new THREE.SphereGeometry(1, 24, 16));
+    const head = new THREE.Mesh(sph, skin); head.scale.setScalar(0.13); head.position.y = 0.76;
+    const hair = new THREE.Mesh(sph, hairM); hair.scale.set(0.145, 0.15, 0.14); hair.position.set(0, 0.79, -0.03);
+    const hands = new THREE.Mesh(sph, robeM); hands.scale.set(0.16, 0.07, 0.08); hands.position.set(0, 0.42, 0.13);
+    const halo = new THREE.Mesh(geo('t-halo', () => new THREE.TorusGeometry(0.15, 0.02, 8, 32).rotateX(Math.PI / 2)), gold); halo.position.set(0, 0.97, -0.02);
+    const hs = glowSprite(root, o.color2, 0.8, g1(o)); hs.position.set(0, 0.97, 0);
+    const body = glowSprite(root, '#fff4d8', 2.2, 0.35 * g1(o)); body.position.set(0, 0.35, -0.1);
+    for (const sd of [-1, 1]) {
+      const w = new THREE.Mesh(wingGeo(), wingM);
+      w.scale.set(sd, 1, 1); w.position.set(sd * 0.06, 0.45, -0.1); w.rotation.y = sd * 0.55;
+      root.add(w);
+    }
+    root.add(robe, hem, belt, head, hair, hands, halo, hs, body);
+  },
+  'big-bow'(root, env, o) {
+    const b = makeBow(root, env, o.color, 1.3);
+    b.scale.setScalar(0.62); b.position.set(0, 0.3, 0.12);
+    root.add(b);
+  },
+  snowflake(root, env, o) {
+    const m = mat(root, env, { color: o.color, metalness: 0.25, roughness: 0.12, clearcoat: 1, iridescence: 0.7, emissive: o.color, glow: 0.5 * g1(o), env: 1.2 });
+    const f = new THREE.Mesh(snowflakeGeo(), m);
+    f.scale.setScalar(0.62); f.position.y = 0.68;
+    const halo = glowSprite(root, o.color, 2.2, 0.7 * g1(o)); halo.position.set(0, 0.68, 0.05);
+    root.userData.anim = (t) => { f.rotation.z = Math.sin(t * 0.5) * 0.08; f.rotation.y = Math.sin(t * 0.3) * 0.25; };
+    root.add(socket3(root, env, '#b9c4d2'), f, halo);
+  },
+  'radiant-star'(root, env, o) {
+    const y = 0.62, s = new THREE.Mesh(geo('t-star5', () => facetStarGeo(Array(5).fill(0.6), 0.27, 0.14)), glowMetal(root, env, o, 1.4 * g1(o), { roughness: 0.25 }));
+    s.position.y = y; s.scale.setScalar(0.85);
+    const rays = glowSprite(root, o.color, 2.3, 2 * g1(o), raysTexture()); rays.position.set(0, y, -0.02);
+    const halo = glowSprite(root, whiten(o.color, 0.3), 2.8, g1(o)); halo.position.set(0, y, 0.05);
+    root.userData.anim = (t) => { const p = 0.85 + 0.15 * Math.sin(t * 2.4); rays.material.rotation = t * 0.3; rays.scale.setScalar(2.3 * p); s.rotation.y = Math.sin(t * 0.7) * 0.3; };
+    root.add(socket3(root, env), s, rays, halo);
+  },
+  moravian(root, env, o) {
+    const m = mat(root, env, { color: o.color, roughness: 0.55, sheen: 0.5, sheenColor: '#fff3d0', emissive: '#ffb45a', glow: 0.75 * g1(o), flatShading: true });
+    const s = new THREE.Mesh(MOR_GEO(), m);
+    s.position.y = 0.66; s.rotation.set(0.32, 0.35, 0);
+    const inner = glowSprite(root, '#ffd27a', 1.8, g1(o)); inner.position.set(0, 0.66, 0.1);
+    root.userData.anim = (t) => { s.rotation.y = 0.35 + t * 0.18; };
+    root.add(socket3(root, env), s, inner);
+  },
+  finial(root, env, o) {
+    const glass = mat(root, env, { color: o.color, metalness: 0.7, transmission: 0.3, thickness: 0.6, attenuationColor: o.color, attenuationDistance: 0.4, roughness: 0.08, ior: 1.5, clearcoat: 1, iridescence: 0.3, env: 1.2 });
+    const trim = mat(root, env, { color: o.color2, metalness: 1, roughness: 0.22 }, THREE.MeshStandardMaterial);
+    const body = new THREE.Mesh(lathe('t-finial', finialProfile()), glass);
+    root.add(body);
+    for (const [y, r] of [[0.3, 0.27], [0.565, 0.065], [0.93, 0.05], [0.06, 0.08]]) {
+      const ring = new THREE.Mesh(geo('t-ring', () => new THREE.TorusGeometry(1, 0.1, 8, 32).rotateX(Math.PI / 2)), trim);
+      ring.scale.set(r, r * 0.25, r); ring.position.y = y;
+      root.add(ring);
+    }
+  },
+  'santa-hat'(root, env, o) {
+    const hat = new THREE.Group();
+    const velvet = mat(root, env, { color: o.color, roughness: 0.75, sheen: 1, sheenColor: whiten(o.color, 0.6), sheenRoughness: 0.4, side: THREE.DoubleSide });
+    const fur = mat(root, env, { color: '#f4f4f6', roughness: 1, normalMap: glitterNormal(), normalScale: new THREE.Vector2(1.5, 1.5), sheen: 1, sheenColor: '#ffffff' });
+    const cone = new THREE.Mesh(hatGeo(), velvet);
+    const brim = new THREE.Mesh(geo('t-brim', () => new THREE.TorusGeometry(0.46, 0.1, 14, 40).rotateX(Math.PI / 2).translate(0, -0.1, 0)), fur);
+    const pom = new THREE.Mesh(geo('t-sph', () => new THREE.SphereGeometry(1, 24, 16)), fur);
+    pom.scale.setScalar(0.13); pom.position.set(0.55, 0.82, 0);
+    hat.add(cone, brim, pom);
+    root.userData.anim = (t) => { hat.rotation.z = Math.sin(t * 1.2) * 0.03; };
+    root.add(hat);
+  },
+};
+
+function build3d(id, it, env) {
+  const root = new THREE.Group();
+  BUILD[id](root, env, it.opts);
+  root.scale.setScalar(it.size);
+  return root;
+}
+function update3d(obj, it, env) {
+  tick(obj, env);
+  obj.userData.anim?.(env.t || 0);
+}

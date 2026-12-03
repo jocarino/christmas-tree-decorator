@@ -160,11 +160,12 @@ function fallbackStrand(item) {
 
 function disposeTree(obj) {
   obj.traverse((o) => {
+    if (o.isInstancedMesh) o.dispose(); // frees per-instance GPU buffers
     if (o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
     const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
     for (const m of mats) {
       if (m.userData?.shared) continue;
-      if (m.map && !m.map.userData?.shared) m.map.dispose();
+      for (const v of Object.values(m)) if (v?.isTexture && !v.userData?.shared) v.dispose();
       m.dispose();
     }
   });
@@ -508,7 +509,7 @@ export function initEngine(el, hooks) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   scene = new THREE.Scene();
   scene.background = new THREE.Color('#1a0f0a');
   camera = new THREE.PerspectiveCamera(42, 1, 0.05, 60);
@@ -523,15 +524,15 @@ export function initEngine(el, hooks) {
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
-  controls.minDistance = 1.2;
+  controls.minDistance = 0.8;
   controls.maxDistance = 9;
   controls.maxPolarAngle = Math.PI * 0.52;
   controls.minPolarAngle = Math.PI * 0.15;
   controls.target.set(0, 1.1, 0);
   controls.addEventListener('start', () => { camGoal = null; });
-  composer = new EffectComposer(renderer);
+  composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 })); // MSAA: canvas antialias doesn't reach the composer
   composer.addPass(new RenderPass(scene, camera));
-  bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.55, 0.82);
+  bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.38, 0.86);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   env = { three: THREE, camera, scene, renderer, getImage, strandPath, resample, t: 0, dt: 0, dark: 0 };
