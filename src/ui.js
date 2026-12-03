@@ -4,6 +4,7 @@ import { TREE_TYPES, POTS } from './scene/tree3d.js';
 import { ROOM_SPOTS } from './scene/room3d.js';
 import { openBox } from './ui/boxes.js';
 import { ico, HOLLY } from './ui/icons.js';
+import { jingles } from './ui/jingles.js';
 import {
   ui, emit, selected, select, placeItem, randomPoint, deleteSelected, duplicateSelected, typeOf, screenshot,
 } from './engine.js';
@@ -117,28 +118,51 @@ const HINT_AFTER = 40_000; // each 40 s stuck on one riddle reveals the next hin
 let hintSpot = null, hintLevel = 0, hintTimer = 0, introSeen = false, lastQuip = null;
 const setHint = (lvl) => { hintLevel = lvl; ui.pointAt = lvl >= 2; renderSide(); };
 
-/** A paper note from the elf over the room; resolves when its button is pressed. */
-function elfNote(title, paras, btn, testid) {
+/** Shows one of the elf's cards over the room; resolves when its button (`go`) is pressed. */
+function elfDialog(card, go) {
   return new Promise((resolve) => {
-    const go = h('button', { class: 'primary', 'data-testid': testid + '-go', onclick: () => { root.replaceChildren(); resolve(); } }, btn);
     const root = $('#modal-root');
-    root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'elf-title' },
-      h('div', { class: 'elf-note big', 'data-testid': testid }, raw(HOLLY),
-        h('h2', { id: 'elf-title' }, title), paras.map((p) => h('p', {}, p)),
-        h('p', { class: 'elf-sign' }, 'Jingles', h('small', {}, 'Naughty List: 247 years in a row')), go)));
+    go.addEventListener('click', () => { root.replaceChildren(); resolve(); });
+    root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'elf-title' }, card));
     go.focus();
   });
 }
 
-const introNote = () => elfNote('Ho ho HOLD ON!', [
-  'Did you think decorating would be EASY? Pfft. While you were busy picking a tree, I tiptoed round and hid every single box of decorations. Lights, baubles, the lot. Hee hee!',
-  'I\'m not TOTALLY mean. I left you riddles. Solve each one, find the box, and you get the next. Five boxes, five riddles. Ready?',
-], 'Let\'s find them!', 'elf-intro');
+// Intro: a note with Jingles peeking over its top edge
+function introNote() {
+  const go = h('button', { class: 'primary', 'data-testid': 'elf-intro-go' }, 'Let\'s find them!');
+  return elfDialog(h('div', { class: 'elf-note big peek', 'data-testid': 'elf-intro' }, raw(jingles('wink', 'peek')),
+    h('h2', { id: 'elf-title' }, 'Ho ho HOLD ON!'),
+    h('p', {}, 'Did you think decorating would be ', h('span', { class: 'scribble' }, 'EASY'), '? Pfft. While you were busy picking a tree, I tiptoed round and hid every single box. Lights, baubles, the lot. Hee hee!'),
+    h('p', {}, 'I\'m not TOTALLY mean. I left you riddles. Solve one, find the box, get the next. Five boxes, five riddles. Ready?'),
+    h('div', { class: 'elf-foot' }, h('span', { class: 'naughty-stamp' }, 'Naughty List · 247 yrs running'), h('span', { class: 'elf-sign' }, 'Jingles')),
+    go), go);
+}
 
-const finaleNote = () => elfNote('You found them ALL?!', [
-  'Fine, FINE. Go make that tree gorgeous. I\'ll be watching… 👀',
-  'Merry Christmas!',
-], 'Let\'s decorate!', 'elf-finale');
+// Finale: his wanted poster, stamped CAUGHT
+function finaleNote() {
+  const go = h('button', { class: 'primary', 'data-testid': 'elf-finale-go' }, 'Let\'s decorate!', ico('arrow'));
+  return elfDialog(h('div', { class: 'wanted', 'data-testid': 'elf-finale' },
+    h('p', { class: 'wanted-head' }, 'Wanted'),
+    h('p', { class: 'wanted-sub' }, 'for crimes against Christmas'),
+    h('div', { class: 'mugshot' }, raw(jingles('sulk')), h('span', { class: 'placard' }, 'N-247')),
+    h('h2', { id: 'elf-title' }, 'You caught Jingles!'),
+    h('ul', { class: 'charges' }, ['Hid 5 boxes of decorations', 'Left riddles instead of an apology', 'Licked every candy cane (unproven)'].map((t) => h('li', {}, t))),
+    h('p', { class: 'elf-quip' }, '“…Fine. Go make that tree gorgeous. I\'ll be watching. Merry Christmas, I guess.”'),
+    h('span', { class: 'caught-stamp', 'aria-hidden': 'true' }, 'Caught'),
+    go), go);
+}
+
+// Clicking empty room while hunting makes him cackle for a moment
+const TAUNTS = ['Nope! Cold! FREEZING!', 'Ha! Not there.', 'Warmer… no wait, colder. Hee hee!', 'You call that searching?'];
+let taunt = null, tauntTimer = 0;
+export function onMiss() {
+  if (ui.phase !== 'find' || ROOM_SPOTS.every((s) => state.spots[s.id])) return;
+  taunt = TAUNTS[Math.floor(Math.random() * TAUNTS.length)];
+  clearTimeout(tauntTimer);
+  tauntTimer = setTimeout(() => { taunt = null; if (ui.phase === 'find') renderSide(); }, 2500);
+  renderSide();
+}
 
 function findPanel() {
   const next = ROOM_SPOTS.find((s) => !state.spots[s.id]);
@@ -149,11 +173,13 @@ function findPanel() {
   const stub = h('div', { class: 'stub' },
     h('ul', { class: 'pips', 'aria-hidden': 'true' }, ROOM_SPOTS.map((s) => h('li', { class: 'pip' + (state.spots[s.id] ? ' got' : '') }))),
     h('span', {}, `${found} of ${ROOM_SPOTS.length} found`));
+  const mood = taunt ? 'laugh' : hintLevel ? 'grumpy' : lastQuip ? 'shocked' : 'smug';
+  const quip = taunt ?? lastQuip;
   return [
     next
-      ? h('div', { class: 'elf-note', 'data-testid': 'clue-card' }, raw(HOLLY),
+      ? h('div', { class: 'elf-note clue', 'data-testid': 'clue-card' }, raw(jingles(mood, 'peek')),
+        quip ? h('p', { class: 'elf-quip', 'data-testid': 'elf-quip' }, `“${quip}”`) : null,
         h('div', {}, h('span', { class: 'eyebrow', style: 'display:inline' }, `Clue ${found + 1} of ${ROOM_SPOTS.length}`), h('span', { class: 'stamp' }, catLabel(next.category))),
-        lastQuip ? h('p', { class: 'elf-quip', 'data-testid': 'elf-quip' }, `“${lastQuip}”`) : null,
         h('p', { class: 'elf-riddle', 'data-testid': 'hint' }, next.hint),
         h('p', { class: 'elf-sign' }, 'Jingles'),
         hintLevel >= 1 ? h('p', { class: 'elf-nudge', 'data-testid': 'nudge' }, h('b', {}, 'Hint'), next.nudge) : null,

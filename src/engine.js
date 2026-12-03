@@ -463,6 +463,7 @@ function selRing() {
 // ---------- canvas input ----------
 let drag = null;
 let onSpotClick = () => {};
+let onMiss = () => {};
 let toast = () => {};
 let wheelBurst = 0;
 
@@ -524,6 +525,7 @@ function pointerUp(e) {
   if (d.mode === 'orbit') {
     const click = Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5;
     if (click && d.spot) onSpotClick(d.spot);
+    else if (click && ui.phase === 'find') onMiss();
     else if (click && ui.phase !== 'find') select(null); // plain click on empty space
     return;
   }
@@ -556,6 +558,7 @@ function wheel(e) {
 export function initEngine(el, hooks) {
   canvas = el;
   onSpotClick = hooks.onSpotClick;
+  onMiss = hooks.onMiss ?? onMiss;
   toast = hooks.toast;
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
