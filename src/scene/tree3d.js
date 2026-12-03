@@ -312,6 +312,7 @@ export function buildTree(tree, env) {
   const items = []; // flat: x,y,z, yaw, pitch, roll, L, r,g,b
   const keys = []; // draw order: outer sprigs first, so early-Z rejects the inner ones they hide
   const snowItems = [];
+  const hooks = []; // points on real branches where hanging decorations can hook on
   const tierColor = (i) => p.rainbow ? _c.copy(base).offsetHSL((i / p.tiers) * 0.92, 0, 0) : _c.copy(base);
   const tipCol = new THREE.Color(), _frost = new THREE.Color();
   const pushSprig = (x, y, z, yaw, pitch, L, shade, tier, outer) => {
@@ -350,6 +351,7 @@ export function buildTree(tree, env) {
           const col = tierColor(i).offsetHSL((rnd() - 0.5) * 0.04, 0, (rnd() - 0.4) * 0.12);
           items.push(Math.cos(th) * rt, y + pr * 0.2, Math.sin(th) * rt, th, 0, 0, pr, col.r, col.g, col.b);
           keys.push(rk);
+          if (rk === 0.8) hooks.push(new THREE.Vector3(Math.cos(th) * (rt + pr * 0.4), y - pr * 0.2, Math.sin(th) * (rt + pr * 0.4)));
           if (rs() < snow * 1.2) snowItems.push(Math.cos(th) * rt, y + pr * 0.85, Math.sin(th) * rt, th, pr * 0.75, pr * 0.3, pr * 0.75, 0);
         }
       }
@@ -376,6 +378,7 @@ export function buildTree(tree, env) {
           const pitch = p.pitch + (rnd() - 0.5) * 0.18;
           const len = rt * (0.8 + rnd() * 0.3);
           const ya = yt + len * Math.tan(pitch);
+          hooks.push(new THREE.Vector3(Math.cos(th) * len * 0.75, ya + (yt - ya) * 0.75, Math.sin(th) * len * 0.75));
           const L0 = Math.min(p.sprig * (0.5 + 0.5 * Math.sqrt(rt / maxR)), len * 0.95 + 0.05);
           const L0r = Math.min(p.sprig * (0.5 + 0.5 * Math.sqrt(rt / maxR)), len * wk * 0.95 + 0.05);
           const m = Math.max(1, Math.round((len * wk / (L0r * 0.42)) * (0.4 + 0.7 * dens)));
@@ -483,7 +486,7 @@ export function buildTree(tree, env) {
 
   return {
     group,
-    geom: { baseY, topY, height, maxRadius: maxR, radiusAt, hitMesh },
+    geom: { baseY, topY, height, maxRadius: maxR, radiusAt, hitMesh, hooks },
     update(env) {
       if (glints) { glints.material.uniforms.time.value = env.t; glints.material.uniforms.boost.value = 0.6 + 0.6 * (env.dark ?? 0); }
     },

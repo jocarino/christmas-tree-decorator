@@ -16,10 +16,11 @@ export function buildTree(tree, env) // -> { group: THREE.Group, geom, update?(e
 The engine rebuilds the tree (calling the old one's `dispose()`) whenever `tree` changes, so builds
 must be fast (< ~30 ms) — use `InstancedMesh` / merged geometry for needles/branches.
 
-`geom` = `{ baseY, topY, height, maxRadius, radiusAt(v), hitMesh }`
+`geom` = `{ baseY, topY, height, maxRadius, radiusAt(v), hitMesh, hooks }`
 - `v` in 0..1 from the tip (`topY`) to the bottom of the foliage (`baseY`); `radiusAt(v)` = foliage radius there (m).
 - `hitMesh`: an invisible (`visible = false` is fine, engine raycasts it explicitly) closed mesh roughly matching the
   foliage outer surface — decorations are placed where a ray hits it.
+- `hooks`: `Vector3[]` points on actual branches; baubles/ornaments hang from the nearest one.
 - Recommended scale: `height` slider maps foliage height to ~1.2–2.4 m; width to max radius ~0.45–0.95 m;
   pot top (`baseY`) ~0.35–0.5 m.
 
