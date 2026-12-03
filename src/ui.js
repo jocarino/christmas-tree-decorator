@@ -3,6 +3,7 @@ import { catalog } from './catalog.js';
 import { TREE_TYPES, POTS } from './scene/tree3d.js';
 import { ROOM_SPOTS } from './scene/room3d.js';
 import { openBox } from './ui/boxes.js';
+import { ico, HOLLY } from './ui/icons.js';
 import {
   ui, emit, selected, select, placeItem, randomPoint, deleteSelected, duplicateSelected, typeOf, screenshot,
 } from './engine.js';
@@ -19,6 +20,11 @@ const h = (tag, attrs = {}, ...kids) => {
   el.append(...kids.flat().filter((k) => k != null));
   return el;
 };
+const raw = (html) => { const s = h('span'); s.innerHTML = html; return s.firstChild; };
+const catLabel = (id) => CATEGORIES.find((c) => c.id === id)?.label ?? id;
+// sliders paint their kraft fill from --p (WebKit has no progress pseudo-element)
+const fill = (el) => el.style.setProperty('--p', ((el.value - (+el.min || 0)) / ((+el.max || 100) - (+el.min || 0))) * 100 + '%');
+const fillAll = (root) => root.querySelectorAll('input[type=range]').forEach(fill);
 
 // ---------- toasts ----------
 export function toast(msg) {
@@ -46,6 +52,7 @@ export function setPhase(p) {
 function renderSide() {
   const side = $('#side');
   side.replaceChildren(...(ui.phase === 'tree' ? treePanel() : ui.phase === 'find' ? findPanel() : decoratePanel()));
+  fillAll(side);
 }
 
 function slider(label, key, min, max, step, obj, onchange) {
@@ -58,6 +65,16 @@ function slider(label, key, min, max, step, obj, onchange) {
   return h('label', { class: 'field' }, h('span', {}, label, val), input);
 }
 
+/** A colour input in a paper well that shows its hex code. */
+function colorField(label, value, attrs, set) {
+  const hex = h('span', {}, value);
+  const input = h('input', {
+    type: 'color', value, ...attrs,
+    oninput: (e) => { beginEdit(); set(e.target.value); hex.textContent = e.target.value; }, onchange: endEdit,
+  });
+  return h('label', { class: 'field' }, h('span', {}, label), h('span', { class: 'colorwell' }, input, hex));
+}
+
 function treePanel() {
   const tr = state.tree;
   const types = h('div', { class: 'tree-types' }, TREE_TYPES.map((tt) =>
@@ -66,34 +83,36 @@ function treePanel() {
       onclick: () => { checkpoint(); Object.assign(tr, { type: tt.id }, tt.defaults); renderSide(); },
     }, tt.name)));
   const swatches = ['#2f6b3a', '#1f4d2c', '#4f7f5a', '#7fa38a', '#f4f7f6', '#c9d3db', '#e8a1c4', '#3a6fd8', '#c73a3a', '#d4af37', '#222222', '#8e5bd6'];
+  const marks = (c) => document.querySelectorAll('#side .swatch').forEach((b) => b.classList.toggle('on', b.dataset.c === c));
   const color = h('input', {
-    type: 'color', value: tr.color, 'data-tree': 'color',
-    oninput: (e) => { beginEdit(); tr.color = e.target.value; }, onchange: endEdit,
+    type: 'color', value: tr.color, 'data-tree': 'color', 'aria-label': 'Custom colour', title: 'Custom colour',
+    oninput: (e) => { beginEdit(); tr.color = e.target.value; marks(null); }, onchange: endEdit,
   });
   return [
-    h('h2', {}, '1 · Choose your tree'),
-    h('p', { class: 'muted' }, 'Pick a tree and shape it — changes show live. Drag the room to look around.'),
+    h('span', { class: 'eyebrow' }, 'Step 1'),
+    h('h2', {}, 'Choose your tree'),
+    h('p', { class: 'muted' }, 'Pick a tree and shape it. Changes show live; drag the room to look around.'),
     types,
-    slider('Height', 'height', 0.35, 1, 0.01, tr),
-    slider('Width', 'width', 0.35, 1, 0.01, tr),
-    slider('Bushiness', 'density', 0, 1, 0.01, tr),
-    slider('Snow / flocking', 'snow', 0, 1, 0.01, tr),
-    h('label', { class: 'field' }, h('span', {}, 'Colour'),
+    h('div', { class: 'grid2' },
+      slider('Height', 'height', 0.35, 1, 0.01, tr),
+      slider('Width', 'width', 0.35, 1, 0.01, tr),
+      slider('Bushiness', 'density', 0, 1, 0.01, tr),
+      slider('Snow', 'snow', 0, 1, 0.01, tr)),
+    h('div', { class: 'field' }, h('span', {}, 'Colour'),
       h('div', { class: 'swatches' }, color, swatches.map((c) =>
-        h('button', { class: 'swatch', style: `background:${c}`, title: c, onclick: () => { checkpoint(); tr.color = c; color.value = c; } })))),
-    h('label', { class: 'field' }, h('span', {}, 'Pot / stand'),
-      h('select', {
-        'data-tree': 'pot',
-        onchange: (e) => { checkpoint(); tr.pot = e.target.value; const p = POTS.find((x) => x.id === tr.pot); if (p?.defaultColor) tr.potColor = p.defaultColor; renderSide(); },
-      }, POTS.map((p) => h('option', { value: p.id, selected: p.id === tr.pot }, p.name)))),
-    h('label', { class: 'field' }, h('span', {}, 'Pot colour'),
-      h('input', { type: 'color', value: tr.potColor, 'data-tree': 'potColor', oninput: (e) => { beginEdit(); tr.potColor = e.target.value; }, onchange: endEdit })),
-    h('button', { class: 'primary', 'data-testid': 'to-find', onclick: () => setPhase('find') }, 'Next: find the decorations →'),
+        h('button', { class: 'swatch' + (tr.color === c ? ' on' : ''), style: `background:${c}`, title: c, 'aria-label': 'Tree colour ' + c, 'data-c': c, onclick: () => { checkpoint(); tr.color = c; color.value = c; marks(c); } })))),
+    h('div', { class: 'row2' },
+      h('label', { class: 'field' }, h('span', {}, 'Pot / stand'),
+        h('select', {
+          'data-tree': 'pot',
+          onchange: (e) => { checkpoint(); tr.pot = e.target.value; const p = POTS.find((x) => x.id === tr.pot); if (p?.defaultColor) tr.potColor = p.defaultColor; renderSide(); },
+        }, POTS.map((p) => h('option', { value: p.id, selected: p.id === tr.pot }, p.name)))),
+      colorField('Pot colour', tr.potColor, { 'data-tree': 'potColor' }, (v) => { tr.potColor = v; })),
+    h('button', { class: 'primary', 'data-testid': 'to-find', onclick: () => setPhase('find') }, 'Next: find the decorations', ico('arrow')),
   ];
 }
 
 // ---------- find: Jingles the naughty elf ----------
-const ELF_SIGN = '— Jingles 🧝 (Naughty List: 247 years in a row)';
 const HINT_AFTER = 40_000; // each 40 s stuck on one riddle reveals the next hint step
 let hintSpot = null, hintLevel = 0, hintTimer = 0, introSeen = false, lastQuip = null;
 const setHint = (lvl) => { hintLevel = lvl; ui.pointAt = lvl >= 2; renderSide(); };
@@ -104,8 +123,9 @@ function elfNote(title, paras, btn, testid) {
     const go = h('button', { class: 'primary', 'data-testid': testid + '-go', onclick: () => { root.replaceChildren(); resolve(); } }, btn);
     const root = $('#modal-root');
     root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'elf-title' },
-      h('div', { class: 'elf-note big', 'data-testid': testid },
-        h('h2', { id: 'elf-title' }, title), paras.map((p) => h('p', {}, p)), h('p', { class: 'elf-sign' }, ELF_SIGN), go)));
+      h('div', { class: 'elf-note big', 'data-testid': testid }, raw(HOLLY),
+        h('h2', { id: 'elf-title' }, title), paras.map((p) => h('p', {}, p)),
+        h('p', { class: 'elf-sign' }, 'Jingles', h('small', {}, 'Naughty List: 247 years in a row')), go)));
     go.focus();
   });
 }
@@ -118,7 +138,7 @@ const introNote = () => elfNote('Ho ho HOLD ON!', [
 const finaleNote = () => elfNote('You found them ALL?!', [
   'Fine, FINE. Go make that tree gorgeous. I\'ll be watching… 👀',
   'Merry Christmas!',
-], 'Let\'s decorate! →', 'elf-finale');
+], 'Let\'s decorate!', 'elf-finale');
 
 function findPanel() {
   const next = ROOM_SPOTS.find((s) => !state.spots[s.id]);
@@ -126,39 +146,36 @@ function findPanel() {
   if (next?.id !== hintSpot) { hintSpot = next?.id; hintLevel = 0; ui.pointAt = false; }
   clearTimeout(hintTimer);
   if (next && hintLevel < 2) hintTimer = setTimeout(() => ui.phase === 'find' && setHint(hintLevel + 1), HINT_AFTER);
+  const stub = h('div', { class: 'stub' },
+    h('ul', { class: 'pips', 'aria-hidden': 'true' }, ROOM_SPOTS.map((s) => h('li', { class: 'pip' + (state.spots[s.id] ? ' got' : '') }))),
+    h('span', {}, `${found} of ${ROOM_SPOTS.length} found`));
   return [
-    h('h2', {}, '2 · Find the decorations'),
-    h('p', { class: 'muted' }, `A naughty elf hid the boxes! Solve the riddle, then click the spot to search. (${found}/${ROOM_SPOTS.length} found)`),
     next
-      ? h('div', { class: 'elf-note', 'data-testid': 'clue-card' },
-        lastQuip && h('p', { class: 'elf-quip', 'data-testid': 'elf-quip' }, `“${lastQuip}”`),
-        h('h3', {}, `Riddle ${found + 1} of ${ROOM_SPOTS.length}`),
+      ? h('div', { class: 'elf-note', 'data-testid': 'clue-card' }, raw(HOLLY),
+        h('div', {}, h('span', { class: 'eyebrow', style: 'display:inline' }, `Clue ${found + 1} of ${ROOM_SPOTS.length}`), h('span', { class: 'stamp' }, catLabel(next.category))),
+        lastQuip ? h('p', { class: 'elf-quip', 'data-testid': 'elf-quip' }, `“${lastQuip}”`) : null,
         h('p', { class: 'elf-riddle', 'data-testid': 'hint' }, next.hint),
-        hintLevel >= 1 ? h('p', { class: 'elf-nudge', 'data-testid': 'nudge' }, '🤫 ', next.nudge) : null,
-        hintLevel >= 2 ? h('p', { class: 'elf-nudge' }, '🙄 Oh, alright… follow the glowing arrow.') : null,
-        h('p', { class: 'elf-sign' }, '— Jingles 🧝'),
+        h('p', { class: 'elf-sign' }, 'Jingles'),
+        hintLevel >= 1 ? h('p', { class: 'elf-nudge', 'data-testid': 'nudge' }, h('b', {}, 'Hint'), next.nudge) : null,
+        hintLevel >= 2 ? h('p', { class: 'elf-nudge' }, h('b', {}, 'Fine'), 'Oh, alright… follow the glowing arrow.') : null,
         hintLevel < 2 ? h('button', { class: 'elf-help', 'data-testid': 'need-hint', onclick: () => setHint(hintLevel + 1) },
-          hintLevel ? '🙈 Still stuck? Show me!' : '🤔 Need a hint?') : null)
-      : h('div', { class: 'hint done' }, '🎉 You found every box! Time to decorate.'),
-    h('ul', { class: 'checklist' }, ROOM_SPOTS.map((s) => {
-      const cat = CATEGORIES.find((c) => c.id === s.category);
-      return h('li', { class: state.spots[s.id] ? 'done' : '' }, `${state.spots[s.id] ? '✅' : '📦'} ${cat?.label ?? s.category}`, h('small', {}, state.spots[s.id] ? ` — ${s.label}` : ' — ???'));
-    })),
-    h('button', { class: found ? 'primary' : '', 'data-testid': 'to-decorate', onclick: () => setPhase('decorate') }, 'Next: decorate →'),
+          ico('help'), hintLevel ? 'Still stuck? Show me' : 'Need a hint?') : null,
+        stub)
+      : h('div', { class: 'elf-note' }, raw(HOLLY), h('p', { class: 'elf-riddle' }, 'You found every box! Time to decorate.'), stub),
+    h('button', { class: found ? 'primary' : '', 'data-testid': 'to-decorate', onclick: () => setPhase('decorate') }, 'Next: decorate', ico('arrow')),
   ];
 }
 
 function decoratePanel() {
   return [
-    h('h2', {}, '3 · Decorate!'),
-    h('p', { class: 'muted' }, 'Drag decorations from the tray onto the tree, or click one to hang it somewhere random.'),
+    h('span', { class: 'eyebrow' }, 'Step 3'),
+    h('h2', {}, 'Decorate'),
     h('ul', { class: 'tips' },
-      h('li', {}, 'Drag empty space to walk around the tree, scroll to zoom.'),
-      h('li', {}, 'Click a decoration to select it; drag it to move it round the tree.'),
-      h('li', {}, 'Resize with the mouse wheel over it, or the Size / Rotation sliders.'),
-      h('li', {}, 'Lights & garlands spiral around the tree — select one to change its pattern or draw your own path.'),
-      h('li', {}, 'Del removes, Ctrl+Z undoes.'),
-      h('li', {}, 'Turn the room lights off 🌙 to see the lights shine!')),
+      h('li', {}, 'Drag from the tray onto the tree, or click to hang it anywhere.'),
+      h('li', {}, 'Drag the room to walk round; scroll to zoom.'),
+      h('li', {}, 'Select a decoration to move it, resize it with the wheel, or change it on the right. Lights can follow a path you draw.'),
+      h('li', {}, h('span', {}, h('kbd', {}, 'Del'), ' removes, ', h('kbd', {}, 'Ctrl Z'), ' undoes.')),
+      h('li', {}, 'Turn the room lights off to see the lights shine.')),
     h('label', { class: 'field' }, h('span', {}, 'All lights pattern'),
       h('select', {
         'data-testid': 'all-pattern',
@@ -169,7 +186,7 @@ function decoratePanel() {
           emit('items');
           toast('All lights set to ' + e.target.selectedOptions[0].textContent);
         },
-      }, h('option', { value: '' }, '— choose —'), PATTERNS.map((p) => h('option', { value: p.id }, p.name)))),
+      }, h('option', { value: '' }, 'Choose…'), PATTERNS.map((p) => h('option', { value: p.id }, p.name)))),
   ];
 }
 
@@ -182,22 +199,24 @@ function renderTray() {
   tabs.replaceChildren(...CATEGORIES.map((c) =>
     h('button', {
       class: 'tray-tab' + (c.id === trayCat ? ' active' : '') + (state.unlocked[c.id] ? '' : ' locked'),
-      'data-cat': c.id, onclick: () => { trayCat = c.id; renderTray(); },
-    }, (state.unlocked[c.id] ? c.icon : '🔒') + ' ' + c.label)));
+      'data-cat': c.id, 'aria-pressed': String(c.id === trayCat), onclick: () => { trayCat = c.id; renderTray(); },
+    }, ico(state.unlocked[c.id] ? c.id : 'lock'), c.label)));
   const grid = $('#tray-grid');
   thumbs.length = 0;
+  grid.classList.toggle('locked', !state.unlocked[trayCat]);
   if (!state.unlocked[trayCat]) {
     const spot = ROOM_SPOTS.find((s) => s.category === trayCat);
-    grid.replaceChildren(h('div', { class: 'locked-msg' },
-      `🔒 This box hasn't been found yet. `, h('b', {}, spot ? spot.hint : ''), ' ',
-      h('button', { onclick: () => setPhase('find') }, 'Go searching')));
+    grid.replaceChildren(h('div', { class: 'locked-msg' }, ico(trayCat),
+      h('span', {}, h('b', {}, 'This box hasn\'t been found yet'), h('span', {}, spot ? spot.hint : '')),
+      h('button', { class: 'primary', onclick: () => setPhase('find') }, ico('search'), 'Go searching')));
     return;
   }
   grid.replaceChildren(...catalog.inCategory(trayCat).map((type) => {
     const cv = h('canvas', { width: 128, height: 128 });
     thumbs.push({ cv, type });
-    const el = h('div', { class: 'thumb', title: type.name, 'data-testid': 'tray-item', 'data-cat': type.category, 'data-type': type.id }, cv, h('span', {}, type.name));
+    const el = h('div', { class: 'thumb', role: 'button', tabindex: 0, 'aria-label': type.name, 'data-testid': 'tray-item', 'data-cat': type.category, 'data-type': type.id }, cv, h('span', { 'aria-hidden': 'true' }, type.name));
     el.addEventListener('pointerdown', (e) => startTrayDrag(e, type));
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); report(placeItem(type, randomPoint(type)), type); } });
     return el;
   }));
   drawThumbs(0);
@@ -245,7 +264,7 @@ function startTrayDrag(e, type) {
 
 function report(res, type) {
   if (typeof res === 'string') toast(res);
-  else if (type.kind === 'strand') toast(`${type.name} wrapped around the tree ✨`);
+  else if (type.kind === 'strand') toast(`${type.name} wrapped around the tree`);
 }
 
 // ---------- inspector ----------
@@ -270,17 +289,27 @@ function renderInspector() {
   for (const o of type.options || []) fields.push(optionField(it, o));
   if (it.kind === 'strand') {
     fields.push(h('div', { class: 'row' },
-      h('button', { 'data-testid': 'draw-path', onclick: () => { ui.drawPathFor = it.id; toast('Now drag across the tree to draw the strand path'); } }, '✏️ Draw path'),
-      h('button', { onclick: () => { checkpoint(); it.mode = 'spiral'; it.points = []; } }, '🌀 Spiral')));
+      h('button', { 'data-testid': 'draw-path', onclick: () => { ui.drawPathFor = it.id; toast('Now drag across the tree to draw the strand path'); } }, 'Draw path'),
+      h('button', { onclick: () => { checkpoint(); it.mode = 'spiral'; it.points = []; } }, 'Spiral')));
   }
   box.replaceChildren(
-    h('div', { class: 'insp-head' }, h('b', {}, type.name), h('button', { class: 'x', title: 'Deselect', onclick: () => select(null) }, '×')),
+    h('div', { class: 'insp-head' }, h('span', { class: 'cup' }, iconCanvas(type)), h('b', {}, type.name, h('small', {}, catLabel(type.category))),
+      h('button', { class: 'x', title: 'Deselect', 'aria-label': 'Deselect', onclick: () => select(null) }, ico('x'))),
     ...fields,
-    h('div', { class: 'row' },
-      h('button', { onclick: duplicateSelected, title: 'Duplicate' }, '⧉ Copy'),
-      h('button', { class: 'danger', 'data-testid': 'delete', onclick: deleteSelected }, '🗑 Delete')),
+    h('div', { class: 'row insp-actions' },
+      h('button', { onclick: duplicateSelected, title: 'Duplicate' }, ico('copy'), 'Copy'),
+      h('button', { class: 'danger', 'data-testid': 'delete', onclick: deleteSelected }, ico('trash'), 'Delete')),
   );
+  fillAll(box);
   syncTransform();
+}
+
+/** The item's own tray icon, still, for the inspector's velvet cup. */
+function iconCanvas(type) {
+  const cv = h('canvas', { width: 76, height: 76 }), c = cv.getContext('2d');
+  c.translate(38, 38);
+  try { type.icon?.(c, 64, 0); } catch (e) { console.error(e); }
+  return cv;
 }
 
 /** Keep the Size/Rotation sliders in step with handle drags and wheel zoom. */
@@ -291,6 +320,8 @@ function syncTransform() {
   const sc = $('input[data-opt=scale]', box), ro = $('input[data-opt=rot]', box);
   if (sc && document.activeElement !== sc) sc.value = it.scale;
   if (ro && document.activeElement !== ro) ro.value = deg;
+  if (sc) fill(sc);
+  if (ro) fill(ro);
   const vs = $('[data-val=scale]', box), vr = $('[data-val=rot]', box);
   if (vs) vs.textContent = Math.round(it.scale * 100) + '%';
   if (vr) vr.textContent = deg + '°';
@@ -311,18 +342,20 @@ function optionField(it, o) {
       onchange: async (e) => {
         const f = e.target.files[0];
         if (!f) return;
-        try { const url = await downscale(f); checkpoint(); set(url); renderInspector(); toast('Image added 🖼️'); }
+        try { const url = await downscale(f); checkpoint(); set(url); renderInspector(); toast('Image added'); }
         catch { toast('Could not read that image'); }
       },
     });
     input = h('div', { class: 'row upload' },
       v ? h('img', { class: 'upload-thumb', src: v, alt: 'Current image' }) : null,
-      h('button', { type: 'button', onclick: () => file.click() }, v ? '🔁 Change' : '📷 Upload photo / logo'),
+      h('button', { type: 'button', onclick: () => file.click() }, v ? 'Change' : [ico('photo'), 'Upload photo or logo']),
       v ? h('button', { type: 'button', onclick: () => { checkpoint(); set(null); renderInspector(); } }, 'Remove') : null,
       file);
+  } else if (o.type === 'color') {
+    return colorField(o.label, v ?? '#ffffff', { 'data-opt': o.key }, set);
   } else {
     input = h('input', {
-      type: o.type === 'range' ? 'range' : o.type === 'color' ? 'color' : 'text',
+      type: o.type === 'range' ? 'range' : 'text',
       min: o.min, max: o.max, step: o.step, value: v ?? '', 'data-opt': o.key,
       oninput: (e) => { beginEdit(); set(o.type === 'range' ? +e.target.value : e.target.value); }, onchange: endEdit,
     });
@@ -371,27 +404,37 @@ export async function onSpotClick(spot) {
   renderTray();
   renderSide();
   const cat = CATEGORIES.find((c) => c.id === spot.category);
-  toast(`${cat?.icon ?? ''} ${cat?.label ?? spot.category} unlocked!`);
+  toast(`${cat?.label ?? spot.category} unlocked!`);
   if (ROOM_SPOTS.every((s) => state.spots[s.id])) finaleNote().then(() => setPhase('decorate'));
 }
 
 // ---------- top bar ----------
-const lbl = (t) => h('span', { class: 'lbl' }, ' ' + t);
+const lbl = (t) => h('span', { class: 'lbl' }, t);
 function refreshAll() { select(null); renderSide(); renderTray(); syncNight(); }
-const syncNight = () => { const b = $('[data-testid=night]'); if (b) b.replaceChildren(state.dark ? '☀️' : '🌙', lbl(state.dark ? 'Lights on' : 'Lights off')); };
+const syncNight = () => {
+  document.body.toggleAttribute('data-night', !!state.dark);
+  const b = $('[data-testid=night]');
+  if (!b) return;
+  b.replaceChildren(ico(state.dark ? 'sun' : 'moon'), lbl(state.dark ? 'Lights on' : 'Lights off'));
+  b.classList.toggle('lit', !!state.dark);
+  b.setAttribute('aria-pressed', String(!!state.dark));
+};
 
 export function initUI() {
-  $('#phases').replaceChildren(...[['tree', '1 Tree'], ['find', '2 Find'], ['decorate', '3 Decorate']].map(([p, l]) =>
-    h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, l)));
-  const night = h('button', { 'data-testid': 'night', title: 'Room lights on/off', 'aria-label': 'Room lights', onclick: () => { state.dark = !state.dark; syncNight(); } }, '🌙', lbl('Lights off'));
+  $('#phases').replaceChildren(...[['tree', 'Tree'], ['find', 'Find'], ['decorate', 'Decorate']].map(([p, l], i) =>
+    h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, h('span', { class: 'face' }, h('span', { class: 'n' }, String(i + 1)), ' ' + l))));
+  const night = h('button', { 'data-testid': 'night', title: 'Room lights on/off', 'aria-label': 'Room lights', 'aria-pressed': 'false', onclick: () => { state.dark = !state.dark; syncNight(); } });
+  const sep = () => h('span', { class: 'sep' });
   $('#actions').replaceChildren(
-    night,
-    h('button', { title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, '↶', lbl('Undo')),
-    h('button', { title: 'Save to this browser', 'aria-label': 'Save', onclick: () => toast(save() ? 'Saved 💾' : 'Could not save (storage full?)') }, '💾', lbl('Save')),
-    h('button', { title: 'Load saved tree', 'aria-label': 'Load', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded 📂'); } else toast('No save found'); } }, '📂', lbl('Load')),
-    h('button', { title: 'Download a PNG', 'aria-label': 'Photo', 'data-testid': 'screenshot', onclick: () => { const a = h('a', { href: screenshot(), download: 'my-christmas-tree.png' }); document.body.append(a); a.click(); a.remove(); } }, '📷', lbl('Photo')),
-    h('button', { title: 'Start over', 'aria-label': 'Reset', onclick: () => { if (confirm('Take everything off the tree and start over? (Found boxes stay unlocked.)')) { reset(); refreshAll(); setPhase('tree'); } } }, '⟲', lbl('Reset')),
+    night, sep(),
+    h('button', { title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, ico('undo')), sep(),
+    h('button', { title: 'Save to this browser', 'aria-label': 'Save', onclick: () => toast(save() ? 'Saved' : 'Could not save (storage full?)') }, ico('save')),
+    h('button', { title: 'Load saved tree', 'aria-label': 'Load', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded'); } else toast('No save found'); } }, ico('load')),
+    h('button', { title: 'Download a photo (PNG)', 'aria-label': 'Photo', 'data-testid': 'screenshot', onclick: () => { const a = h('a', { href: screenshot(), download: 'my-christmas-tree.png' }); document.body.append(a); a.click(); a.remove(); } }, ico('photo')), sep(),
+    h('button', { title: 'Start over', 'aria-label': 'Reset', onclick: () => { if (confirm('Take everything off the tree and start over? (Found boxes stay unlocked.)')) { reset(); refreshAll(); setPhase('tree'); } } }, ico('reset')),
   );
+  syncNight();
+  document.addEventListener('input', (e) => { if (e.target.type === 'range') fill(e.target); });
   ui.listeners.add((reason) => { if (reason === 'transform') syncTransform(); else renderInspector(); });
   window.addEventListener('keydown', (e) => {
     if (e.target.closest('input, select, textarea') && !(e.ctrlKey || e.metaKey)) return; // keys belong to the focused control (Ctrl+Z still undoes)
@@ -403,5 +446,5 @@ export function initUI() {
   setInterval(() => { t += 0.1; if (thumbs.length && ui.phase === 'decorate' && !document.hidden) drawThumbs(t); }, 100);
   renderTray();
   setPhase('tree');
-  if (hasSave()) toast('You have a saved tree — press 📂 Load to continue it.');
+  if (hasSave()) toast('You have a saved tree. Press Load, top right, to continue it.');
 }
