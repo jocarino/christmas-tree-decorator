@@ -1,5 +1,6 @@
 import './boxes.css';
 import { CATEGORIES } from '../state.js';
+import { ICONS } from './icons.js';
 
 const PREPOSITION = /^(behind|under|by|in|on|inside|beside|up|near|below)\b/i;
 const ICON = 76;
@@ -16,19 +17,21 @@ export function openBox({ category, label = '', types = [] }) {
     root.innerHTML = `
       <div class="bx-backdrop" role="dialog" aria-modal="true" aria-labelledby="bx-title">
         <div class="bx-card">
-          <h2 id="bx-title">You found a box ${where}!</h2>
-          <p class="bx-sub">It says <b>${cat ? `${cat.icon} ${cat.label}` : category}</b> on the side…</p>
           <div class="bx-stage">
             <div class="bx-glow"></div>
             <div class="bx-burst"></div>
             <div class="bx-items"></div>
             <div class="bx-box" data-testid="box" role="button" tabindex="0" aria-label="Open the box">
               <div class="bx-lid"><div class="bx-bow"><i></i><i></i></div></div>
-              <div class="bx-body"><span class="bx-tag">${cat?.icon ?? '🎁'}</span></div>
+              <div class="bx-body"><span class="bx-tag">${ICONS[category] ?? ICONS.extras}</span></div>
             </div>
           </div>
-          <p class="bx-tip">Click the box to open it!</p>
-          <button class="bx-unpack bx-later" data-testid="unpack" disabled>Unpack</button>
+          <div class="bx-label">
+            <span class="bx-stamp">Found ${where}</span>
+            <h2 id="bx-title">It says <b>${cat?.label ?? category}</b> on the side</h2>
+            <p class="bx-tip">Click the box to open it!</p>
+            <button class="bx-unpack primary bx-later" data-testid="unpack" disabled>Unpack</button>
+          </div>
         </div>
       </div>`;
 
@@ -87,7 +90,7 @@ export function openBox({ category, label = '', types = [] }) {
       drawIcons();
       setTimeout(() => {
         const tip = $('.bx-tip'); // same slot, so the card doesn't jump
-        tip.className = 'bx-count'; tip.textContent = `${n} decoration${n === 1 ? '' : 's'} unlocked`; tip.style.visibility = '';
+        tip.className = 'bx-count'; tip.textContent = `${n} decoration${n === 1 ? '' : 's'}!`; tip.style.visibility = '';
         unpack.classList.remove('bx-later');
         unpack.disabled = false;
         unpack.focus();
