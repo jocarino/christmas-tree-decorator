@@ -353,7 +353,7 @@ export function initUI() {
   );
   ui.listeners.add((reason) => { if (reason === 'transform') syncTransform(); else renderInspector(); });
   window.addEventListener('keydown', (e) => {
-    if (e.target.matches('input[type=text], textarea')) return; // let text fields keep their own keys
+    if (e.target.closest('input, select, textarea') && !(e.ctrlKey || e.metaKey)) return; // keys belong to the focused control (Ctrl+Z still undoes)
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (undo()) refreshAll(); }
     else if (e.key === 'Delete' || e.key === 'Backspace') deleteSelected();
     else if (e.key === 'Escape') select(null);

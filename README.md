@@ -82,5 +82,5 @@ To add a decoration, add an object to the relevant `src/deco/*.js` array with an
 
 - Desktop and mouse first. Touch works for basic dragging, but there's no pinch-zoom and the layout isn't designed for phones.
 - Uploaded images are shrunk to 512 px and stored inside the save. Several photos can hit the `localStorage` quota; if that happens, Save says so.
-- It needs WebGL. On integrated GPUs (tested: Intel UHD 630) a fully decorated tree runs at roughly 25–45 fps rather than 60; bloom and the instanced needles cost the most.
+- It needs WebGL. Measured in headless Chromium on an Intel UHD 630: about 42 fps for the bare tree and about 34 fps for a well-decorated tree (day or night); expect better in a normal browser window. Glass decorations use cheap alpha glass rather than true refraction, to keep frame rates up.
 - The build is a single ~1 MB HTML file (three.js inlined), so it still opens from `file://`.

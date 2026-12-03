@@ -30,6 +30,7 @@ const raycaster = new THREE.Raycaster();
 const clock = new THREE.Clock();
 const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 let selBox = null;
+let shadowDirty = true, frameNo = 0;
 let env = null;
 
 // ---------- tree geometry ----------
@@ -41,6 +42,7 @@ export const getGeom = () => {
     treeObj = buildTree(state.tree, env);
     scene.add(treeObj.group);
     treeKey = key;
+    shadowDirty = true;
   }
   return treeObj.geom;
 };
@@ -158,6 +160,22 @@ function fallbackStrand(item) {
   return new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(800, path.length * 2), 0.012, 6), new THREE.MeshStandardMaterial({ color: col, metalness: 0.6, roughness: 0.3 }));
 }
 
+// Real transmission makes three.js render the whole scene (thousands of needles) a second time: ~10 fps per frame
+// on integrated GPUs. Plain alpha-blended glass with clearcoat + env reflections looks nearly the same here.
+function cheapGlass(obj) {
+  obj.traverse((o) => {
+    for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) {
+      if (!(m.transmission > 0) || m.userData.cheapGlass) continue;
+      m.userData.cheapGlass = true;
+      m.opacity = Math.min(m.opacity ?? 1, 0.25 + 0.6 * (1 - m.transmission) + 0.2 * (m.roughness ?? 0));
+      m.transmission = 0;
+      m.transparent = true;
+      m.depthWrite = false;
+      m.needsUpdate = true;
+    }
+  });
+}
+
 function disposeTree(obj) {
   obj.traverse((o) => {
     if (o.isInstancedMesh) o.dispose(); // frees per-instance GPU buffers
@@ -184,6 +202,7 @@ function buildItem(item, type) {
   try { obj = type.build3d ? type.build3d(item, env) : item.kind === 'strand' ? fallbackStrand(item) : iconSprite(type, item.size); }
   catch (e) { console.error(e); obj = new THREE.Group(); }
   wrapper.add(obj);
+  cheapGlass(obj);
   let hit = null;
   if (item.kind === 'strand') { // fat invisible tube so thin strands are easy to click
     const path = strandPath(item);
@@ -219,6 +238,7 @@ function syncItems() {
     if (!c || c.key !== key || c.type !== type) {
       if (c) { itemRoot.remove(c.wrapper); disposeTree(c.wrapper); }
       c = { key, type, ...buildItem(item, type) };
+      shadowDirty = true;
       cache.set(item.id, c);
       itemRoot.add(c.wrapper);
     }
@@ -226,7 +246,7 @@ function syncItems() {
     placeWrapper(item, c.wrapper);
     if (type.update3d) { try { type.update3d(c.obj, item, env); } catch (e) { console.error(e); } }
   }
-  for (const [id, c] of cache) if (!seen.has(id)) { itemRoot.remove(c.wrapper); disposeTree(c.wrapper); cache.delete(id); }
+  for (const [id, c] of cache) if (!seen.has(id)) { itemRoot.remove(c.wrapper); disposeTree(c.wrapper); cache.delete(id); shadowDirty = true; }
 }
 
 // ---------- item operations ----------
@@ -348,16 +368,20 @@ export function toClient(v3) {
 // Per-phase framing. Positions are relative to the tree's mid-height / size so it always fits.
 let camGoal = null;
 function phaseCamera() {
-  const g = getGeom(), mid = (g.topY + 0.1) / 2, h = g.topY + 0.25;
+  const g = getGeom(), mid = (g.topY - 0.2) / 2, h = g.topY + 0.6; // include floor round the pot (presents)
   if (ui.phase === 'find') return { pos: new THREE.Vector3(0.4, 2.2, 6.2), target: new THREE.Vector3(0, 1.25, -0.6) };
   const fullH = canvas.clientHeight, freeH = fullH - 64 - (ui.phase === 'decorate' ? 175 : 0);
   const d = Math.max(h, g.maxRadius * 2.2) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.08 * (fullH / freeH);
   const dir = camera.position.clone().sub(controls.target).setY(0);
   if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1);
   dir.normalize();
-  return { pos: new THREE.Vector3(dir.x * d, mid + 0.25, dir.z * d), target: new THREE.Vector3(0, mid, 0) };
+  const dd = Math.min(d, 5.4);
+  return { pos: new THREE.Vector3(dir.x * dd, mid + 0.25, dir.z * dd), target: new THREE.Vector3(0, mid, 0) };
 }
-export function focusCamera() { camGoal = phaseCamera(); }
+export function focusCamera() {
+  controls.maxDistance = ui.phase === 'find' ? 7.5 : 5.5; // the find view stands back by the open front of the room
+  camGoal = { ...phaseCamera(), until: clock.elapsedTime + 4 };
+}
 
 /** Shift the projection so the scene centres in the screen area not covered by the side panel / tray. */
 function applyViewOffset() {
@@ -393,9 +417,14 @@ export function render() {
     const k = Math.min(1, dt * 3.5);
     camera.position.lerp(camGoal.pos, k);
     controls.target.lerp(camGoal.target, k);
-    if (camera.position.distanceTo(camGoal.pos) < 0.01) camGoal = null;
+    if (camera.position.distanceTo(camGoal.pos) < 0.01 || clock.elapsedTime > camGoal.until) camGoal = null;
   }
   controls.update();
+  // never let the camera leave the room (front wall z≈7.2, side walls x=±4, ceiling ≈3 m)
+  camera.position.set(THREE.MathUtils.clamp(camera.position.x, -3.7, 3.7), THREE.MathUtils.clamp(camera.position.y, 0.3, 2.8), THREE.MathUtils.clamp(camera.position.z, -3.2, 6.9));
+  // shadows only re-render when something moved (or now and then for animated bits) — they're a big chunk of the frame
+  renderer.shadowMap.needsUpdate = shadowDirty || (++frameNo % 20 === 0);
+  shadowDirty = false;
   try { room?.update(env); } catch (e) { console.error(e); }
   try { treeObj?.update?.(env); } catch (e) { console.error(e); }
   syncItems();
@@ -429,10 +458,9 @@ function pointerDown(e) {
     canvas.setPointerCapture(e.pointerId);
     return;
   }
-  if (ui.phase === 'find') {
-    const spot = hitSpot(e.clientX, e.clientY);
-    if (spot) { controls.enabled = false; drag = { mode: 'none' }; onSpotClick(spot); }
-    return; // otherwise orbit
+  if (ui.phase === 'find') { // a spot is "clicked" on release without movement, so drags still orbit
+    drag = { mode: 'orbit', x: e.clientX, y: e.clientY, spot: hitSpot(e.clientX, e.clientY) };
+    return;
   }
   const hit = hitItem(e.clientX, e.clientY);
   if (hit) {
@@ -466,6 +494,7 @@ function pointerMove(e) {
     if (!p) return;
     if (!drag.moved) { checkpoint(); drag.moved = true; }
     setFromWorld(it, p);
+    shadowDirty = true;
     canvas.style.cursor = 'grabbing';
   }
 }
@@ -476,7 +505,9 @@ function pointerUp(e) {
   drag = null;
   if (!d) return;
   if (d.mode === 'orbit') {
-    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4 && ui.phase !== 'find') select(null); // plain click on empty space
+    const click = Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5;
+    if (click && d.spot) onSpotClick(d.spot);
+    else if (click && ui.phase !== 'find') select(null); // plain click on empty space
     return;
   }
   if (d.mode === 'path') {
@@ -514,6 +545,7 @@ export function initEngine(el, hooks) {
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
   scene = new THREE.Scene();
   scene.background = new THREE.Color('#1a0f0a');
   camera = new THREE.PerspectiveCamera(42, 1, 0.05, 60);
@@ -529,7 +561,7 @@ export function initEngine(el, hooks) {
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
   controls.minDistance = 0.8;
-  controls.maxDistance = 9;
+  controls.maxDistance = 5.5;
   controls.maxPolarAngle = Math.PI * 0.52;
   controls.minPolarAngle = Math.PI * 0.15;
   controls.target.set(0, 1.1, 0);
@@ -572,9 +604,14 @@ export function spotScreenPoint(id) {
   return toClient(box.getCenter(new THREE.Vector3()));
 }
 export const floorScreenPoint = (x, z) => toClient(new THREE.Vector3(x, 0, z));
-export const isCameraSettled = () => !camGoal;
+export const isCameraSettled = () => !camGoal && lastPhase === ui.phase;
 /** Test/debug helpers: built 3D object of an item — its screen centre and its world-space size. */
 const boxOf = (id) => { const c = cache.get(id); return c ? new THREE.Box3().setFromObject(c.wrapper) : null; };
 export const itemScreenPoint = (id) => { const b = boxOf(id); return b && toClient(b.getCenter(new THREE.Vector3())); };
 export const itemSize = (id) => { const b = boxOf(id); return b && !b.isEmpty() ? b.getSize(new THREE.Vector3()).toArray() : [0, 0, 0]; };
 export const itemAt = (clientX, clientY) => hitItem(clientX, clientY)?.id ?? null;
+/** Screen position of a floor point beside the tree, relative to the camera: da = angle offset (rad), dist from the trunk (m). */
+export function floorScreenPointRel(da, dist) {
+  const a = Math.atan2(camera.position.x, camera.position.z) + da;
+  return toClient(new THREE.Vector3(Math.sin(a) * dist, 0, Math.cos(a) * dist));
+}

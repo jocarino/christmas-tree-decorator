@@ -6,14 +6,14 @@ const CATS = ['baubles', 'lights', 'ornaments', 'toppers', 'extras'];
 
 /** Screen position of a point on the tree surface facing the camera. v = 0 (tip) .. 1 (base), da = angle offset (rad). */
 const treePoint = (page, v = 0.6, da = 0) => page.evaluate(([v, da]) => __game.treeScreenPoint(v, da), [v, da]);
-/** A screen point that really hits item `id` (searches outward from its projected centre). */
+/** A screen point well inside item `id`: centroid of the pixels near its hook point that hit it. */
 const itemPoint = (page, id) => page.evaluate((id) => {
-  const c = __game.toClient(__game.itemPos(__game.state.items.find((i) => i.id === id))); // the hook point
-  for (let r = 0; r <= 90; r += 3) for (let k = 0; k < Math.max(1, r); k++) {
-    const a = (k / Math.max(1, r)) * Math.PI * 2, x = c.x + Math.cos(a) * r, y = c.y + Math.sin(a) * r;
-    if (__game.itemAt(x, y) === id) return { x, y };
+  const c = __game.toClient(__game.itemPos(__game.state.items.find((i) => i.id === id)));
+  let sx = 0, sy = 0, n = 0;
+  for (let dy = -90; dy <= 90; dy += 6) for (let dx = -90; dx <= 90; dx += 6) {
+    if (__game.itemAt(c.x + dx, c.y + dy) === id) { sx += c.x + dx; sy += c.y + dy; n++; }
   }
-  return c;
+  return n ? { x: sx / n, y: sy / n } : c;
 }, id);
 const s = (page) => page.evaluate(() => JSON.parse(JSON.stringify(__game.state)));
 
@@ -206,7 +206,9 @@ test('full game flow driven by the mouse', async ({ page }) => {
   // a present onto the floor beside the tree
   await page.locator('.tray-tab[data-cat=extras]').click();
   const present = page.locator('[data-testid=tray-item][data-cat=extras][data-type^=present]').first();
-  await dragTo(page, present, await page.evaluate(() => __game.floorScreenPoint(-1.0, 0.3)));
+  const fp = await page.evaluate(() => __game.floorScreenPointRel(-1.1, __game.getGeom().maxRadius + 0.35));
+  expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [fp.x, fp.y])).toBe('scene'); // floor beside the tree is visible
+  await dragTo(page, present, fp);
   expect((await s(page)).items.some((i) => i.type.startsWith('present'))).toBe(true);
 
   // --- lights: switch patterns ---
@@ -273,16 +275,16 @@ test('full game flow driven by the mouse', async ({ page }) => {
   await page.mouse.up();
   const moved = (await s(page)).items.find((i) => i.id === bauble.id);
   expect(Math.abs(moved.a - bauble.a) + Math.abs(moved.v - bauble.v)).toBeGreaterThan(0.01);
-  const rot = page.locator('#inspector input[data-opt=rot]');
-  const rb = await rot.boundingBox();
-  await page.mouse.click(rb.x + rb.width * 0.8, rb.y + rb.height / 2);
-  expect((await s(page)).items.find((i) => i.id === bauble.id).rot).not.toBe(0);
   const pos2 = await itemPoint(page, bauble.id);
   await page.mouse.move(pos2.x, pos2.y);
   expect(await page.evaluate(([x, y]) => __game.itemAt(x, y), [pos2.x, pos2.y])).toBe(bauble.id);
   await page.mouse.wheel(0, -300);
   await page.waitForTimeout(100);
   expect((await s(page)).items.find((i) => i.id === bauble.id).scale).toBeGreaterThan(1);
+  const rot = page.locator('#inspector input[data-opt=rot]');
+  const rb = await rot.boundingBox();
+  await page.mouse.click(rb.x + rb.width * 0.8, rb.y + rb.height / 2);
+  expect((await s(page)).items.find((i) => i.id === bauble.id).rot).not.toBe(0);
   const count = (await s(page)).items.length;
   await page.getByTestId('delete').click();
   expect((await s(page)).items.length).toBe(count - 1);
