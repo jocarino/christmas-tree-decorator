@@ -368,7 +368,7 @@ export function toClient(v3) {
 // Per-phase framing. Positions are relative to the tree's mid-height / size so it always fits.
 let camGoal = null;
 function phaseCamera() {
-  const g = getGeom(), mid = (g.topY - 0.2) / 2, h = g.topY + 0.6; // include floor round the pot (presents)
+  const g = getGeom(), mid = (g.topY - 0.1) / 2, h = g.topY + 0.9; // topper above the tip + floor round the pot (presents)
   if (ui.phase === 'find') return { pos: new THREE.Vector3(0.4, 2.2, 6.2), target: new THREE.Vector3(0, 1.25, -0.6) };
   const fullH = canvas.clientHeight, freeH = fullH - 64 - (ui.phase === 'decorate' ? 175 : 0);
   const d = Math.max(h, g.maxRadius * 2.2) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.08 * (fullH / freeH);
