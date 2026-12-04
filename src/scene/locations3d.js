@@ -109,7 +109,7 @@ const CABIN = {
     };
     return {
       makers: {
-        'cabin-woodbox': () => chestSpot(mat, M(2.85, 0, -2.95, -0.2), {
+        'cabin-woodbox': () => chestSpot(mat, M(2.92, 0, -2.95, -0.2), { // x: logs clear the stove
           w: 0.6, h: 0.4, d: 0.4, body: X.wood, band: X.bark, open: 1.6, // back wall at z -3.5
           dress: (B2) => { for (const [x, y, z, ry] of [[-0.48, 0.07, 0.05, 0.2], [-0.5, 0.07, -0.12, -0.1], [-0.49, 0.2, -0.03, 0.05]]) B2.add(X.bark, new THREE.CylinderGeometry(0.065, 0.07, 0.45, 9).rotateX(Math.PI / 2), M(x, y, z, ry)); },
           lidDress: (B2) => B2.add(X.bark, new THREE.CylinderGeometry(0.06, 0.065, 0.42, 9).rotateZ(Math.PI / 2), M(0, 0.15, 0.2)),
@@ -438,7 +438,7 @@ const LIGHTHOUSE = {
     const lampGlow = glowSprite(G.base, lampC.x, lampC.y, lampC.z, 1.2, '#ffe0a0');
     const snow = snowfall(G.base, [-8, 8], [-1, 5], [-9.5, -4.4], 500, 17);
     const lampLight = light('#ffe0a0', 3, lampC.x, lampC.y, lampC.z), keeperLight = light('#ffc27a', 1.5, 1.5, 2.2, 1.5);
-    const CHEST = [3.1, -1.3], LOCKER = [1.85, -2.75], CHART = [-2.6, -1.6], CRATE = [2.65, -2.25]; // locker + net clear the 3.9 m wall
+    const CHEST = [3.1, -1.3], LOCKER = [1.85, -2.75], CHART = [-2.6, -1.6], CRATE = [2.55, -2.15]; // locker, net and opened crate flap clear the 3.9 m wall
     return {
       makers: {
         // the lamp: a square plinth whose front has the door, and the lens on top (all part of the spot)

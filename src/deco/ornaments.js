@@ -393,6 +393,6 @@ export const ORNAMENTS = SHAPES.map((s) => ({
     drawOrnament(ctx, s, size * 0.36, { fill: s.fill, frame: s.frame, border: s.border, finish: s.finish }, { t });
     ctx.restore();
   },
-  build3d(item, env) { return buildOrnament3d(s, item, env, (ctx, img) => drawFace(ctx, s, item.opts, img)); },
+  build3d(item, env) { const o = { ...item.opts }; return buildOrnament3d(s, item, env, (ctx, img) => drawFace(ctx, s, o, img)); }, // snapshot: the cached face may repaint later, after opts were edited in place
   update3d(obj, item, env) { updateOrnament3d(obj, item, env); },
 }));

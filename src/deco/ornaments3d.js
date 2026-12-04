@@ -4,7 +4,10 @@
 // Everything is built in "unit" space (1 unit = 50 SVG units = item.size) and the root is scaled by item.size.
 import * as THREE from 'three';
 import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
-import { envMap as getEnvMap, tex as cachedTex } from './three-utils.js';
+import { envMap as getEnvMap, lru } from './three-utils.js';
+
+// faces get their own small cache: colour drags make a new 512² face per step and mustn't flush the shared one
+const cachedTex = lru(16);
 
 const DEPTH = 0.13, BEVEL = 0.025;  // ~9 mm slab + bevel at size 0.07 m
 const HANG = 0.42, OUT = 0.45;      // ornament top sits this far below / in front of the hook

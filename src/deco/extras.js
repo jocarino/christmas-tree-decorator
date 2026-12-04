@@ -630,7 +630,6 @@ const STRAND3 = {
     const o = it.opts, pts = env.resample(env.strandPath(it), 0.012), K = 9, n = pts.length * K;
     const blade = geo('x-blade', () => new THREE.PlaneGeometry(0.0045, 1).translate(0, 0.5, 0));
     const P = { color: o.color, metalness: 1, roughness: 0.32, side: THREE.DoubleSide, env: 0.9 };
-    const m = mat(root, env, P, THREE.MeshStandardMaterial);
     // Shimmer runs in the shader: instanceColor carries (base brightness, phase) and the GPU applies the travelling wave,
     // instead of rewriting and re-uploading thousands of blade colours every frame.
     const bm = mat(root, env, P, THREE.MeshStandardMaterial), uT = { value: 0 };
@@ -659,7 +658,7 @@ const STRAND3 = {
         im.setColorAt(j, col.setRGB(base, ph, 0));
       }
     });
-    const core = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.length > 1 ? pts : [new THREE.Vector3(), new THREE.Vector3(0, 0.01, 0)]), Math.min(1200, pts.length), 0.004, 4), m);
+    const core = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.length > 1 ? pts : [new THREE.Vector3(), new THREE.Vector3(0, 0.01, 0)]), Math.min(1200, pts.length), 0.004, 4), bm); // bm's shader patch only applies to instanced meshes
     root.add(core);
     root.userData.tinsel = uT;
   },
@@ -709,9 +708,8 @@ const STRAND3 = {
 STRAND3['tinsel-gold'] = STRAND3['tinsel-silver'] = STRAND3.tinsel;
 
 // ---------- points on the tree (unit space, scaled by item.size; origin = hook, hang −Y, out +Z) ----------
-const hook = (root, env, color = '#c9a24e', y = 0, own = false) => { // own: the colour is a user option, so don't cache it
-  const p = { color, metalness: 1, roughness: 0.3 };
-  const l = new THREE.Mesh(loopGeo(), own ? mat(root, env, p, THREE.MeshStandardMaterial) : sharedMat('hook|' + color, root, env, p, THREE.MeshStandardMaterial));
+const hook = (root, env, color = '#c9a24e', y = 0) => {
+  const l = new THREE.Mesh(loopGeo(), sharedMat('hook|' + color, root, env, { color, metalness: 1, roughness: 0.3 }, THREE.MeshStandardMaterial));
   l.position.y = y - 0.08;
   return l;
 };
@@ -853,7 +851,8 @@ const POINT3 = {
     const body = new THREE.Mesh(latheG('x-bell', [[0.62, -1.2], [0.64, -1.13], [0.52, -1.04], [0.44, -0.82], [0.4, -0.58], [0.32, -0.38], [0.17, -0.28], [0.001, -0.26]]), metal);
     const clapper = new THREE.Mesh(sphere(), metal); clapper.scale.setScalar(0.13); clapper.position.y = -1.13;
     const bow = makeBow(root, env, o.color2, 0.7); bow.scale.setScalar(0.5); bow.position.set(0, -0.28, 0.2);
-    swing.add(body, clapper, bow, hook(root, env, o.color, 0, true));
+    const loop = new THREE.Mesh(loopGeo(), metal); loop.position.y = -0.08;
+    swing.add(body, clapper, bow, loop);
     root.add(swing);
     root.userData.anim = (t, it) => { swing.rotation.z = Math.sin(t * 1.8 + (it.id | 0)) * 0.12; clapper.position.x = Math.sin(t * 1.8 + (it.id | 0) - 0.6) * 0.06; };
   },
@@ -914,7 +913,7 @@ const FLOOR3 = {
   'hat-box'(root, env, o) {
     const body = new THREE.Mesh(geo('x-hatbody', () => {
       const g = new THREE.CylinderGeometry(0.75, 0.75, 0.9, 48, 1).translate(0, 0.45, 0), uv = g.attributes.uv;
-      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (TAU * 0.75) / TILE, uv.getY(i) * 0.9 / TILE);
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * Math.round((TAU * 0.75) / TILE), uv.getY(i) * 0.9 / TILE); // whole repeats: no seam
       return g;
     }), mat(root, env, { map: wrapTex(o), roughness: 0.6, metalness: 0 }));
     const lid = new THREE.Mesh(geo('x-hatlid', () => new THREE.CylinderGeometry(0.79, 0.79, 0.2, 48).translate(0, 0.98, 0)), mat(root, env, { color: o.lid, roughness: 0.5, clearcoat: 0.3 }));

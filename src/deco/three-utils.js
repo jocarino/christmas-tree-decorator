@@ -20,9 +20,11 @@ function inUse(res) {
   });
   return used;
 }
-function lru(max) {
-  const m = new Map();
+// Keys without '|' are fixed resources (glow, spark, bow…): kept forever, so option-keyed churn can't evict them.
+export function lru(max) {
+  const m = new Map(), forever = new Map();
   return (key, make) => {
+    if (!key.includes('|')) return forever.get(key) ?? forever.set(key, share(make())).get(key);
     let v = m.get(key);
     if (v) { m.delete(key); m.set(key, v); return v; }
     v = share(make());
@@ -122,9 +124,11 @@ export const raysTexture = () => canvasTex('rays', 256, 256, (c, w) => {
 });
 
 /** n twinkling star glints scattered over a sphere of radius r centred at c (local coords). */
+let glintMtl = null;
 export function addGlints(root, n, seed, r, c = new THREE.Vector3(), size = 0.9, filter = null) {
-  const R = rng(seed), mtl = new THREE.SpriteMaterial({ map: sparkTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false });
-  mtl.color.setScalar(1.6);
+  const R = rng(seed);
+  glintMtl ??= share(new THREE.SpriteMaterial({ map: sparkTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false, color: new THREE.Color(1.6, 1.6, 1.6) }));
+  const mtl = glintMtl; // never changes per item: one material for every glint
   const list = (root.userData.glints ||= []);
   for (let i = 0, added = 0; i < n * 4 && added < n; i++) {
     const y = R() * 2 - 1, a = R() * TAU, rr = Math.sqrt(1 - y * y), p = new THREE.Vector3(Math.cos(a) * rr, y, Math.sin(a) * rr);
@@ -139,13 +143,13 @@ export function addGlints(root, n, seed, r, c = new THREE.Vector3(), size = 0.9,
 }
 
 /** Per-frame: night dimming of reflections, glow scaling, glint twinkle. */
-export function tick(root, env) {
+export function tick(root, env, glowK = 1) { // glowK: live glow multiplier (topper Glow slider)
   const d = env.dark || 0, t = env.t || 0;
   for (const x of root.userData.mats || []) {
     if (x.m.envMap) x.m.envMapIntensity = x.e * (1 - 0.85 * d);
-    if (x.glow) x.m.emissiveIntensity = x.glow * (0.12 + 0.88 * d);
+    if (x.glow) x.m.emissiveIntensity = x.glow * glowK * (0.12 + 0.88 * d);
   }
-  for (const x of root.userData.sprites || []) x.s.material.opacity = Math.min(1, x.amt * (0.15 + 0.85 * d));
+  for (const x of root.userData.sprites || []) x.s.material.opacity = Math.min(1, x.amt * glowK * (0.15 + 0.85 * d));
   // glints may hang on any child (baubles add them to the body): gather them once
   if (!root.userData.allGlints) { root.userData.allGlints = []; root.traverse((o) => { if (o.userData.glints) root.userData.allGlints.push(...o.userData.glints); }); }
   for (const g of root.userData.allGlints) { const k = twinkle(t, g.ph, 1.6, 8); g.s.visible = k > 0.03; g.s.scale.setScalar(g.size * k); }

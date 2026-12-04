@@ -1,7 +1,7 @@
 /* Found-box modal: the real cardboard box on the dimmed room, a paper label card underneath. */
 .bx-backdrop {
   position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; place-items: safe center; padding: 16px;
-  overflow-y: auto; overscroll-behavior: contain; /* tall notes on short screens scroll instead of hiding their button */
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; /* tall notes on short screens scroll instead of hiding their button */
   background: radial-gradient(circle at 50% 42%, rgba(30, 16, 10, .4), rgba(12, 6, 4, .85) 62%);
   animation: bx-fade .25s ease-out;
 }

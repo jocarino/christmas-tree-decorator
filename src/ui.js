@@ -48,20 +48,27 @@ const endEdit = () => { pending = false; };
 export function setPhase(p) {
   ui.phase = p;
   document.body.dataset.phase = p;
-  document.querySelectorAll('.phase-tab').forEach((b) => b.classList.toggle('active', b.dataset.phase === p));
+  document.querySelectorAll('.phase-tab').forEach((b) => { b.classList.toggle('active', b.dataset.phase === p); if (b.dataset.phase === p) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
   if (p !== 'decorate') select(null);
   renderSide();
   if (p === 'find' && !introSeen && !spots().some((s) => state.spots[s.id])) { introSeen = true; introNote(); }
 }
 
+/** Re-rendering replaces controls: put keyboard focus back on the same one (or `fallback`) if it was inside `root`. */
+function keepFocus(root, render, fallback) {
+  const f = document.activeElement, had = root?.contains(f) && f !== document.body;
+  const attr = had && ['data-tree-type', 'data-location', 'data-tree', 'data-type', 'data-cat', 'data-testid', 'aria-label'].find((a) => f.hasAttribute(a));
+  const sel = attr && `[${attr}="${CSS.escape(f.getAttribute(attr))}"]`;
+  render();
+  if (had) (sel && document.querySelector(sel) || fallback && document.querySelector(fallback))?.focus();
+}
+
 function renderSide() {
   const side = $('#side');
-  // re-rendering replaces the controls: put keyboard focus back on the same one
-  const f = document.activeElement, sel = side.contains(f) && ['data-tree-type', 'data-location', 'data-tree', 'data-testid'].find((a) => f.hasAttribute(a));
-  const refocus = sel && `[${sel}="${f.getAttribute(sel)}"]`;
-  side.replaceChildren(...(ui.phase === 'tree' ? treePanel() : ui.phase === 'find' ? findPanel() : decoratePanel()));
-  fillAll(side);
-  if (refocus) $(refocus, side)?.focus();
+  keepFocus(side, () => {
+    side.replaceChildren(...(ui.phase === 'tree' ? treePanel() : ui.phase === 'find' ? findPanel() : decoratePanel()));
+    fillAll(side);
+  }, '[data-testid=to-decorate]'); // e.g. the hint button is gone after the last hint
 }
 
 function slider(label, key, min, max, step, obj, onchange) {
@@ -251,7 +258,8 @@ function decoratePanel() {
 let trayCat = 'baubles';
 const thumbs = [];
 
-function renderTray() {
+function renderTray() { keepFocus($('#tray'), drawTray); }
+function drawTray() {
   const tabs = $('#tray-tabs');
   tabs.replaceChildren(...CATEGORIES.map((c) =>
     h('button', {
@@ -499,11 +507,11 @@ function faceEditor(slot) {
   const up = (e) => { pts.delete(e.pointerId); last = null; };
   view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
   const release = trapPage();
-  const done = () => { root.replaceChildren(); release(); recut(f); syncPeople(); renderPhoto(); };
+  const done = () => { root.replaceChildren(); release(); recut(f); syncPeople(); drawPhoto(); $(`[data-testid=face-${slot}]`)?.focus(); };
   const ok = h('button', { class: 'primary', 'data-testid': 'face-done', onclick: done }, 'Done');
   const change = h('button', { onclick: () => { root.replaceChildren(); release(); pickFace(slot); } }, 'Change photo');
   root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'fe-title',
-    onkeydown: (e) => { if (e.key === 'Escape' || e.key === 'Enter') done(); } },
+    onkeydown: (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && !e.target.closest('button'))) done(); } }, // Enter on a button is that button's
   h('div', { class: 'face-editor panel' },
     h('h2', { id: 'fe-title' }, 'Fit the face in the circle'),
     h('div', { class: 'fe-frame' }, view),
@@ -533,14 +541,15 @@ async function addFace(slot, file) {
   } catch { toast('Could not read that image'); }
 }
 
-function renderPhoto() {
+function renderPhoto(fallback) { keepFocus($('#photo'), drawPhoto, fallback); }
+function drawPhoto() {
   const file = h('input', { type: 'file', accept: 'image/*', class: 'visually-hidden', 'data-testid': 'face-file',
     onchange: (e) => { const f = e.target.files[0]; if (f) addFace(+file.dataset.slot, f); e.target.value = ''; } });
   const pick = pickFace = (slot) => { file.dataset.slot = slot; file.click(); };
   const cups = photo.faces.map((f, i) => h('div', { class: 'ph-slot' },
     h('button', { class: 'ph-cup' + (f ? '' : ' empty'), 'data-testid': 'face-' + i, 'aria-label': f ? `Adjust face ${i + 1}` : `Add face ${i + 1}`, onclick: () => (f ? faceEditor(i) : pick(i)) },
       f ? h('img', { src: f.thumb, alt: '' }) : '+'),
-    f ? h('button', { class: 'ph-x', 'aria-label': `Remove face ${i + 1}`, onclick: () => { photo.faces[i] = null; syncPeople(); renderPhoto(); } }, '×') : null));
+    f ? h('button', { class: 'ph-x', 'aria-label': `Remove face ${i + 1}`, onclick: () => { photo.faces[i] = null; syncPeople(); renderPhoto(`[data-testid=face-${i}]`); } }, '×') : null));
   const setPose = (p) => { photo.pose = p; syncPeople(); renderPhoto(); };
   const poses = GROUP_POSES.map((p, i) => h('button', { class: 'ph-pose', 'aria-pressed': String(i === photo.pose), onclick: () => setPose(i) }, p.name));
   const dice = h('button', { class: 'ph-pose', title: 'Random pose', 'aria-label': 'Random pose', 'data-testid': 'pose-random',
@@ -562,6 +571,7 @@ export async function onSpotClick(spot) {
   state.spots[spot.id] = 'found';
   state.unlocked[spot.category] = true; // same step: a save while the box is open must never keep found-but-locked
   lastQuip = spot.quip;
+  taunt = null; clearTimeout(tauntTimer); // the box's quip, not a leftover taunt
   renderSide();
   try {
     await openBox({ category: spot.category, label: spot.label, types: catalog.inCategory(spot.category) });
@@ -597,7 +607,7 @@ export function initUI() {
     night, sep(),
     h('button', { title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, ico('undo')), sep(),
     h('button', { title: 'Save to this browser', 'aria-label': 'Save', onclick: () => { const r = save(); toast(r === true ? 'Saved' : r ? 'Saved, but some photos were too big to keep' : 'Could not save (storage full?)'); } }, ico('save')),
-    h('button', { title: 'Load saved tree', 'aria-label': 'Load', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded'); } else toast('No save found'); } }, ico('load')),
+    h('button', { title: 'Load saved tree', 'aria-label': 'Load', onclick: () => { const r = load(); if (r) { lastQuip = null; refreshAll(); setPhase(ui.phase); toast(r === 'partial' ? 'Loaded (some photos were too big to save)' : 'Loaded'); } else toast('No save found'); } }, ico('load')),
     h('button', { title: 'Group photo by the tree', 'aria-label': 'Photo', 'data-testid': 'screenshot', onclick: () => togglePhoto() }, ico('photo')), sep(),
     h('button', { title: 'Start over', 'aria-label': 'Reset', onclick: () => { if (confirm('Take everything off the tree and start over? (Found boxes stay unlocked.)')) { reset(); refreshAll(); setPhase('tree'); } } }, ico('reset')),
   );
@@ -605,6 +615,7 @@ export function initUI() {
   document.addEventListener('input', (e) => { if (e.target.type === 'range') fill(e.target); });
   ui.listeners.add((reason) => { if (reason === 'transform') syncTransform(); else { if (reason === 'select') endEdit(); renderInspector(); } });
   window.addEventListener('keydown', (e) => {
+    if ($('#modal-root').childElementCount) return; // inert doesn't stop window keys: no undo/delete behind a dialog
     if (e.target.closest('input, select, textarea') && !(e.ctrlKey || e.metaKey)) return; // keys belong to the focused control (Ctrl+Z still undoes)
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (undo()) refreshAll(); }
     else if (e.key === 'Delete' || e.key === 'Backspace') deleteSelected();
