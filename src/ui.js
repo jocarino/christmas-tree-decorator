@@ -4,7 +4,7 @@ import { TREE_TYPES, POTS } from './scene/tree3d.js';
 import { LOCATIONS, spotsFor } from './scene/room3d.js';
 
 const spots = () => spotsFor(state.location);
-import { openBox } from './ui/boxes.js';
+import { openBox, trapPage } from './ui/boxes.js';
 import { ico, HOLLY } from './ui/icons.js';
 import { jingles } from './ui/jingles.js';
 import {
@@ -42,6 +42,7 @@ export function toast(msg) {
 let pending = false;
 const beginEdit = () => { if (!pending) { checkpoint(); pending = true; } };
 const endEdit = () => { pending = false; };
+// a re-render or undo can remove a control mid-edit (no 'change' fires): the next edit must start its own undo step
 
 // ---------- phases ----------
 export function setPhase(p) {
@@ -55,8 +56,12 @@ export function setPhase(p) {
 
 function renderSide() {
   const side = $('#side');
+  // re-rendering replaces the controls: put keyboard focus back on the same one
+  const f = document.activeElement, sel = side.contains(f) && ['data-tree-type', 'data-location', 'data-tree', 'data-testid'].find((a) => f.hasAttribute(a));
+  const refocus = sel && `[${sel}="${f.getAttribute(sel)}"]`;
   side.replaceChildren(...(ui.phase === 'tree' ? treePanel() : ui.phase === 'find' ? findPanel() : decoratePanel()));
   fillAll(side);
+  if (refocus) $(refocus, side)?.focus();
 }
 
 function slider(label, key, min, max, step, obj, onchange) {
@@ -82,12 +87,12 @@ function treePanel() {
   const tr = state.tree;
   const types = h('div', { class: 'tree-types' }, TREE_TYPES.map((tt) =>
     h('button', {
-      class: 'chip' + (tr.type === tt.id ? ' active' : ''), 'data-tree-type': tt.id,
+      class: 'chip' + (tr.type === tt.id ? ' active' : ''), 'data-tree-type': tt.id, 'aria-pressed': String(tr.type === tt.id),
       onclick: () => { checkpoint(); Object.assign(tr, { type: tt.id }, tt.defaults); renderSide(); },
     }, tt.name)));
   const places = h('div', { class: 'tree-types' }, LOCATIONS.map((l) =>
     h('button', {
-      class: 'chip' + (state.location === l.id ? ' active' : ''), 'data-location': l.id,
+      class: 'chip' + (state.location === l.id ? ' active' : ''), 'data-location': l.id, 'aria-pressed': String(state.location === l.id),
       onclick: () => { state.location = l.id; lastQuip = null; renderSide(); },
     }, l.name)));
   const swatches = ['#2f6b3a', '#1f4d2c', '#4f7f5a', '#7fa38a', '#f4f7f6', '#c9d3db', '#e8a1c4', '#3a6fd8', '#c73a3a', '#d4af37', '#222222', '#8e5bd6'];
@@ -123,15 +128,17 @@ function treePanel() {
 
 // ---------- find: Jingles the naughty elf ----------
 const HINT_AFTER = 40_000; // each 40 s stuck on one riddle reveals the next hint step
-let hintSpot = null, hintLevel = 0, hintTimer = 0, introSeen = false, lastQuip = null;
+let hintSpot = null, hintLevel = 0, hintTimer = 0, hintTimerKey = null, introSeen = false, lastQuip = null;
 const setHint = (lvl) => { hintLevel = lvl; ui.pointAt = lvl >= 2; renderSide(); };
 
 /** Shows one of the elf's cards over the room; resolves when its button (`go`) is pressed. */
 function elfDialog(card, go) {
   return new Promise((resolve) => {
-    const root = $('#modal-root');
-    go.addEventListener('click', () => { root.replaceChildren(); resolve(); });
-    root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'elf-title' }, card));
+    const root = $('#modal-root'), release = trapPage();
+    const done = () => { root.replaceChildren(); release(); resolve(); };
+    go.addEventListener('click', done);
+    root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'elf-title',
+      onkeydown: (e) => { if (e.key === 'Escape') done(); } }, card));
     go.focus();
   });
 }
@@ -168,20 +175,36 @@ export function onMiss() {
   if (ui.phase !== 'find' || spots().every((s) => state.spots[s.id])) return;
   taunt = TAUNTS[Math.floor(Math.random() * TAUNTS.length)];
   clearTimeout(tauntTimer);
-  tauntTimer = setTimeout(() => { taunt = null; if (ui.phase === 'find') renderSide(); }, 2500);
-  renderSide();
+  tauntTimer = setTimeout(() => { taunt = null; if (ui.phase === 'find') refreshQuip(); }, 2500);
+  refreshQuip();
 }
+
+/** Swap just the elf's face and quip (a full re-render would replay the note's animations and drop focus). */
+function refreshQuip() {
+  const card = $('[data-testid=clue-card]');
+  if (!card) { renderSide(); return; }
+  card.firstElementChild.replaceWith(raw(jingles(elfMood(), 'peek')));
+  const q = taunt ?? lastQuip;
+  let el = $('[data-testid=elf-quip]', card);
+  if (q && !el) { el = h('p', { class: 'elf-quip', 'data-testid': 'elf-quip' }); card.firstElementChild.after(el); }
+  if (el) { if (q) el.textContent = `“${q}”`; else el.remove(); }
+}
+const elfMood = () => (taunt ? 'laugh' : hintLevel ? 'grumpy' : lastQuip ? 'shocked' : 'smug');
 
 function findPanel() {
   const next = spots().find((s) => !state.spots[s.id]);
   const found = spots().filter((s) => state.spots[s.id]).length;
   if (next?.id !== hintSpot) { hintSpot = next?.id; hintLevel = 0; ui.pointAt = false; }
-  clearTimeout(hintTimer);
-  if (next && hintLevel < 2) hintTimer = setTimeout(() => ui.phase === 'find' && setHint(hintLevel + 1), HINT_AFTER);
+  const timerKey = next ? next.id + '|' + hintLevel : null;
+  if (timerKey !== hintTimerKey) { // other re-renders (taunts, focus…) mustn't keep pushing the auto-hint back
+    hintTimerKey = timerKey;
+    clearTimeout(hintTimer);
+    if (next && hintLevel < 2) hintTimer = setTimeout(() => { hintTimerKey = null; if (ui.phase === 'find') setHint(hintLevel + 1); }, HINT_AFTER);
+  }
   const stub = h('div', { class: 'stub' },
     h('ul', { class: 'pips', 'aria-hidden': 'true' }, spots().map((s) => h('li', { class: 'pip' + (state.spots[s.id] ? ' got' : '') }))),
     h('span', {}, `${found} of ${spots().length} found`));
-  const mood = taunt ? 'laugh' : hintLevel ? 'grumpy' : lastQuip ? 'shocked' : 'smug';
+  const mood = elfMood();
   const quip = taunt ?? lastQuip;
   return [
     next
@@ -257,7 +280,9 @@ function renderTray() {
 }
 
 function drawThumbs(t) {
+  const tray = $('#tray-grid').getBoundingClientRect();
   for (const { cv, type } of thumbs) {
+    if (t) { const r = cv.getBoundingClientRect(); if (r.right < tray.left || r.left > tray.right) continue; } // scrolled out of view
     const c = cv.getContext('2d');
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, 128, 128);
@@ -268,7 +293,7 @@ function drawThumbs(t) {
 
 function startTrayDrag(e, type) {
   if (e.button !== 0) return;
-  e.preventDefault();
+  if (e.pointerType === 'mouse') e.preventDefault(); // on touch, let the browser pan the tray sideways (touch-action: pan-x)
   const sx = e.clientX, sy = e.clientY;
   let ghost = null;
   const move = (ev) => {
@@ -283,6 +308,8 @@ function startTrayDrag(e, type) {
   const up = (ev) => {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    if (ev.type === 'pointercancel') { ghost?.remove(); return; } // e.g. the tray took a sideways swipe as a scroll
     if (!ghost) { // plain click: hang it somewhere sensible
       report(placeItem(type, randomPoint(type)), type);
       return;
@@ -294,6 +321,7 @@ function startTrayDrag(e, type) {
   };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
 }
 
 function report(res, type) {
@@ -470,9 +498,10 @@ function faceEditor(slot) {
   });
   const up = (e) => { pts.delete(e.pointerId); last = null; };
   view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
-  const done = () => { root.replaceChildren(); recut(f); syncPeople(); renderPhoto(); };
+  const release = trapPage();
+  const done = () => { root.replaceChildren(); release(); recut(f); syncPeople(); renderPhoto(); };
   const ok = h('button', { class: 'primary', 'data-testid': 'face-done', onclick: done }, 'Done');
-  const change = h('button', { onclick: () => { root.replaceChildren(); pickFace(slot); } }, 'Change photo');
+  const change = h('button', { onclick: () => { root.replaceChildren(); release(); pickFace(slot); } }, 'Change photo');
   root.replaceChildren(h('div', { class: 'bx-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'fe-title',
     onkeydown: (e) => { if (e.key === 'Escape' || e.key === 'Enter') done(); } },
   h('div', { class: 'face-editor panel' },
@@ -531,6 +560,7 @@ export async function onSpotClick(spot) {
   if (opening) return;
   opening = true;
   state.spots[spot.id] = 'found';
+  state.unlocked[spot.category] = true; // same step: a save while the box is open must never keep found-but-locked
   lastQuip = spot.quip;
   renderSide();
   try {
@@ -538,7 +568,6 @@ export async function onSpotClick(spot) {
   } finally {
     opening = false;
   }
-  state.unlocked[spot.category] = true;
   trayCat = spot.category;
   renderTray();
   renderSide();
@@ -549,7 +578,7 @@ export async function onSpotClick(spot) {
 
 // ---------- top bar ----------
 const lbl = (t) => h('span', { class: 'lbl' }, t);
-function refreshAll() { select(null); renderSide(); renderTray(); syncNight(); }
+function refreshAll() { endEdit(); select(null); renderSide(); renderTray(); syncNight(); }
 const syncNight = () => {
   document.body.toggleAttribute('data-night', !!state.dark);
   const b = $('[data-testid=night]');
@@ -561,20 +590,20 @@ const syncNight = () => {
 
 export function initUI() {
   $('#phases').replaceChildren(...[['tree', 'Tree & place'], ['find', 'Find'], ['decorate', 'Decorate']].map(([p, l], i) =>
-    h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, h('span', { class: 'face' }, h('span', { class: 'n' }, String(i + 1)), ' ' + l))));
+    h('button', { class: 'phase-tab', 'data-phase': p, onclick: () => setPhase(p) }, h('span', { class: 'face' }, h('span', { class: 'n' }, String(i + 1)), h('span', { class: 'pl' }, l)))));
   const night = h('button', { 'data-testid': 'night', title: 'Room lights on/off', 'aria-label': 'Room lights', 'aria-pressed': 'false', onclick: () => { state.dark = !state.dark; syncNight(); } });
   const sep = () => h('span', { class: 'sep' });
   $('#actions').replaceChildren(
     night, sep(),
     h('button', { title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', 'data-testid': 'undo', onclick: () => { if (undo()) refreshAll(); } }, ico('undo')), sep(),
-    h('button', { title: 'Save to this browser', 'aria-label': 'Save', onclick: () => toast(save() ? 'Saved' : 'Could not save (storage full?)') }, ico('save')),
+    h('button', { title: 'Save to this browser', 'aria-label': 'Save', onclick: () => { const r = save(); toast(r === true ? 'Saved' : r ? 'Saved, but some photos were too big to keep' : 'Could not save (storage full?)'); } }, ico('save')),
     h('button', { title: 'Load saved tree', 'aria-label': 'Load', onclick: () => { if (load()) { refreshAll(); setPhase(ui.phase); toast('Loaded'); } else toast('No save found'); } }, ico('load')),
     h('button', { title: 'Group photo by the tree', 'aria-label': 'Photo', 'data-testid': 'screenshot', onclick: () => togglePhoto() }, ico('photo')), sep(),
     h('button', { title: 'Start over', 'aria-label': 'Reset', onclick: () => { if (confirm('Take everything off the tree and start over? (Found boxes stay unlocked.)')) { reset(); refreshAll(); setPhase('tree'); } } }, ico('reset')),
   );
   syncNight();
   document.addEventListener('input', (e) => { if (e.target.type === 'range') fill(e.target); });
-  ui.listeners.add((reason) => { if (reason === 'transform') syncTransform(); else renderInspector(); });
+  ui.listeners.add((reason) => { if (reason === 'transform') syncTransform(); else { if (reason === 'select') endEdit(); renderInspector(); } });
   window.addEventListener('keydown', (e) => {
     if (e.target.closest('input, select, textarea') && !(e.ctrlKey || e.metaKey)) return; // keys belong to the focused control (Ctrl+Z still undoes)
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (undo()) refreshAll(); }
@@ -582,7 +611,7 @@ export function initUI() {
     else if (e.key === 'Escape') select(null);
   });
   let t = 0;
-  setInterval(() => { t += 0.1; if (thumbs.length && ui.phase === 'decorate' && !document.hidden) drawThumbs(t); }, 100);
+  setInterval(() => { t += 0.1; if (thumbs.length && ui.phase === 'decorate' && !document.hidden && !document.body.hasAttribute('data-photo')) drawThumbs(t); }, 100);
   // dev hack: ?skipfind unlocks every box and jumps straight to decorating
   // autosave on leave/tab-hide (pagehide alone misses mobile tab kills), auto-restore on start
   document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
@@ -596,5 +625,5 @@ export function initUI() {
   renderTray();
   syncNight();
   setPhase(skipFind ? 'decorate' : restored && state.items.length ? 'decorate' : 'tree');
-  if (restored) toast('Welcome back! Your tree is just as you left it.');
+  if (restored) toast(restored === 'partial' ? 'Welcome back! Some photos were too big to save, so they were left off.' : 'Welcome back! Your tree is just as you left it.');
 }

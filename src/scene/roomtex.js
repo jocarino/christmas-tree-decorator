@@ -154,8 +154,9 @@ export const books = () => once('books', () => canvasTex(512, 128, (c, W, H) => 
 }, { wrap: false }));
 
 /** Round rug: red/green/gold medallion (square canvas mapped onto a CircleGeometry). */
-export const rug = () => once('rug', () => canvasTex(1024, 1024, (c, W) => {
-  const C = W / 2, ring = (r, col) => { c.fillStyle = col; c.beginPath(); c.arc(C, C, r, 0, TAU); c.fill(); };
+export const rug = () => once('rug', () => canvasTex(512, 512, (c) => {
+  c.scale(0.5, 0.5); // drawn in 1024 units; 512² is plenty for a 1.75 m disc
+  const W = 1024, C = W / 2, ring = (r, col) => { c.fillStyle = col; c.beginPath(); c.arc(C, C, r, 0, TAU); c.fill(); };
   ring(512, '#efe0bd'); ring(498, '#8a2420'); ring(470, '#e2b860'); ring(458, '#2e5a3a'); ring(410, '#e2b860'); ring(402, '#9c2c26');
   c.fillStyle = '#e2b860';
   for (let i = 0; i < 36; i++) { const a = (i / 36) * TAU, x = C + Math.cos(a) * 434, y = C + Math.sin(a) * 434; c.save(); c.translate(x, y); c.rotate(a); c.beginPath(); c.moveTo(-12, 0); c.lineTo(0, -9); c.lineTo(12, 0); c.lineTo(0, 9); c.fill(); c.restore(); }
@@ -166,7 +167,8 @@ export const rug = () => once('rug', () => canvasTex(1024, 1024, (c, W) => {
     c.fillStyle = '#e2b860'; c.beginPath(); c.ellipse(0, -220, 16, 46, 0, 0, TAU); c.fill(); c.restore();
   }
   ring(120, '#e2b860'); ring(108, '#2e5a3a'); ring(60, '#9c2c26'); ring(30, '#e2b860');
-  speckle(c, W, W, rng(19), 30000, 0.08);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  speckle(c, 512, 512, rng(19), 7500, 0.08);
 }, { wrap: false }));
 
 /** Window glass: clear in the middle, frosted snowy corners. */

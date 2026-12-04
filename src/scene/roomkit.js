@@ -1,6 +1,6 @@
 // Shared building kit for the 3D locations: merged-geometry builder, transforms, materials and hiding-spot primitives.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { TAU, clamp, rng } from './util3d.js';
 import * as TX from './roomtex.js';
@@ -29,8 +29,10 @@ export class Builder {
     const key = mat.uuid + cast + receive;
     let e = this.b.get(key);
     if (!e) this.b.set(key, (e = { mat, geos: [], cast, receive }));
-    e.geos.push(geo.index ? geo.toNonIndexed() : geo);
-    if (geo.index) geo.dispose();
+    // mergeGeometries needs all-indexed or all-non-indexed parts: index the few that arrive without one (Extrude,
+    // Shape) instead of un-indexing every sphere and cylinder, which multiplied their vertices
+    e.geos.push(geo.index ? geo : mergeVertices(geo));
+    if (!geo.index) geo.dispose();
   }
   box(mat, frame, x0, y0, z0, x1, y1, z1, opts) {
     this.add(mat, new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), frame, opts);
@@ -186,7 +188,7 @@ function hitBox(parent, sx, sy, sz, x, y, z) {
 function spotRoot(F) { const g = new THREE.Group(), root = pivot(g, F, 0, 0, 0); return { g, root }; }
 
 /** Chest/trunk with a lid hinged at the back. */
-export function chestSpot(mat, F, { w = 0.44, h = 0.28, d = 0.32, body = mat.chest, band = mat.iron, dress, lidDress } = {}) {
+export function chestSpot(mat, F, { w = 0.44, h = 0.28, d = 0.32, body = mat.chest, band = mat.iron, dress, lidDress, open = 1.9 } = {}) {
   const { g, root } = spotRoot(F), B = new Builder(), hw = w / 2, hd = d / 2;
   B.box(body, null, -hw, 0.03, -hd, hw, h, hd, { uv: 0.6 });
   for (const x of [-hw + 0.06, hw - 0.06]) B.box(band, null, x - 0.02, 0.03, -hd - 0.005, x + 0.02, h, hd + 0.005);
@@ -201,7 +203,7 @@ export function chestSpot(mat, F, { w = 0.44, h = 0.28, d = 0.32, body = mat.che
   lidDress?.(B);
   B.finish(lid, true);
   hitBox(root, w + 0.16, h + 0.3, d + 0.2, 0, (h + 0.3) / 2, 0);
-  return { g, mats: emissiveMats(g), anim: (k) => { lid.rotation.x = -k * 1.9; } };
+  return { g, mats: emissiveMats(g), anim: (k) => { lid.rotation.x = -k * open; } }; // open < π/2 + a bit for chests against a wall
 }
 
 /** Low cabinet with two doors on the front (+Z) and a slab top (counter, workbench, sink unit…). */

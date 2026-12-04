@@ -4,7 +4,7 @@
 // In 3D (ornaments3d.js) the same outline is extruded into a slab and the face is painted by drawFace().
 import { buildOrnament3d, updateOrnament3d } from './ornaments3d.js';
 
-const TAU = Math.PI * 2;
+import { TAU } from './draw-utils.js';
 
 const poly = (pts) => 'M' + pts.map((p) => p.map((n) => n.toFixed(2)).join(' ')).join(' L') + 'Z';
 const ngon = (n, r, rot = -Math.PI / 2, cx = 0, cy = 0, r2 = null) => {

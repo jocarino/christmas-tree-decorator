@@ -310,18 +310,26 @@ export function buildTree(tree, env) {
 
   // --- lay out sprigs (or puffs) ---
   const items = []; // flat: x,y,z, yaw, pitch, roll, L, r,g,b
+  const recipe = []; // per item: kind (0 sprig / 1 puff), tier, a, b, c — enough to recolour without a rebuild
   const keys = []; // draw order: outer sprigs first, so early-Z rejects the inner ones they hide
   const snowItems = [];
   const hooks = []; // points on real branches where hanging decorations can hook on
   const tierColor = (i) => p.rainbow ? _c.copy(base).offsetHSL((i / p.tiers) * 0.92, 0, 0) : _c.copy(base);
   const tipCol = new THREE.Color(), _frost = new THREE.Color();
-  const pushSprig = (x, y, z, yaw, pitch, L, shade, tier, outer) => {
+  const sprigColor = (tier, outer, shade, frostK) => {
     const col = tierColor(tier);
     if (p.tipHue) tipCol.set(p.tipHue); else tipCol.copy(col).offsetHSL(0.035, 0.05, 0.1);
     col.lerp(tipCol, outer * p.tip * 4 > 1 ? 1 : outer * p.tip * 4).multiplyScalar(shade * (p.bright || 1));
     if (p.tint) { col.r *= p.tint[0]; col.g *= p.tint[1]; col.b *= p.tint[2]; }
+    if (frostK >= 0) col.lerp(_frost.setRGB(0.85, 0.9, 0.95).multiplyScalar(Math.min(1, shade * 1.2)), 0.35 + 0.35 * frostK);
+    return col;
+  };
+  const puffColor = (tier, dh, dl) => tierColor(tier).offsetHSL(dh, 0, dl);
+  const pushSprig = (x, y, z, yaw, pitch, L, shade, tier, outer) => {
     const frost = (p.frost || 0) + snow * 0.35, fu = rs(), fk = rs(); // always drawn: fixed stream use per sprig
-    if (fu < frost * (0.5 + outer * 0.5)) col.lerp(_frost.setRGB(0.85, 0.9, 0.95).multiplyScalar(Math.min(1, shade * 1.2)), 0.35 + 0.35 * fk);
+    const frostK = fu < frost * (0.5 + outer * 0.5) ? fk : -1;
+    const col = sprigColor(tier, outer, shade, frostK);
+    recipe.push(0, tier, outer, shade, frostK);
     items.push(x, y, z, yaw, pitch, (rnd() - 0.5) * 0.6, L, col.r, col.g, col.b);
     keys.push(outer);
     for (let k = 0; k < 3; k++) {
@@ -348,7 +356,8 @@ export function buildTree(tree, env) {
           const th = off + (b / k) * TAU + (rnd() - 0.5) * 0.5;
           const rt = rt0 * (0.85 + 0.25 * rnd()), y = y0 + (rnd() - 0.5) * (v1 - v0) * height * 0.5;
           const pr = clamp(radiusAt(v) * 0.27, 0.055, 0.16) * (0.8 + 0.35 * rnd()) * (0.75 + 0.35 * dens);
-          const col = tierColor(i).offsetHSL((rnd() - 0.5) * 0.04, 0, (rnd() - 0.4) * 0.12);
+          const dh = (rnd() - 0.5) * 0.04, dl = (rnd() - 0.4) * 0.12, col = puffColor(i, dh, dl);
+          recipe.push(1, i, dh, dl, 0);
           items.push(Math.cos(th) * rt, y + pr * 0.2, Math.sin(th) * rt, th, 0, 0, pr, col.r, col.g, col.b);
           keys.push(rk);
           if (rk === 0.8) hooks.push(new THREE.Vector3(Math.cos(th) * (rt + pr * 0.4), y - pr * 0.2, Math.sin(th) * (rt + pr * 0.4)));
@@ -357,7 +366,8 @@ export function buildTree(tree, env) {
       }
     }
     reseed(-2);
-    const col = tierColor(0);
+    const col = puffColor(0, 0, 0);
+    recipe.push(1, 0, 0, 0, 0);
     items.push(0, topY - 0.06, 0, 0, 0, 0, 0.07, col.r, col.g, col.b);
     keys.push(1);
   } else {
@@ -457,7 +467,9 @@ export function buildTree(tree, env) {
   group.add(trunk);
 
   // pot
-  group.add(buildPot(potId, tree.potColor || POTS.find((x) => x.id === potId).defaultColor, 0.25 + 0.08 * wS));
+  const potColor = (t) => t.potColor || POTS.find((x) => x.id === potId).defaultColor;
+  let pot = buildPot(potId, potColor(tree), 0.25 + 0.08 * wS);
+  group.add(pot);
 
   // tinsel glints
   let glints = null;
@@ -484,18 +496,32 @@ export function buildTree(tree, env) {
   hitMesh.visible = false;
   group.add(hitMesh);
 
+  const disposeObj = (root) => root.traverse((o) => {
+    if (o.isInstancedMesh) o.dispose();
+    if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
+    if (o.material && !o.material.userData.shared) o.material.dispose();
+  });
+
   return {
     group,
     geom: { baseY, topY, height, maxRadius: maxR, radiusAt, hitMesh, hooks },
+    /** New tree / pot colour without rebuilding the shape (colour pickers fire on every drag step). */
+    recolor(t) {
+      base.set(t.color);
+      for (let i = 0; i < count; i++) {
+        const k = order[i] * 5;
+        fol.setColorAt(i, recipe[k] ? puffColor(recipe[k + 1], recipe[k + 2], recipe[k + 3]) : sprigColor(recipe[k + 1], recipe[k + 2], recipe[k + 3], recipe[k + 4]));
+      }
+      fol.instanceColor.needsUpdate = true;
+      core.material.color.copy(base).multiplyScalar(puff ? 0.55 : p.metal ? 0.18 : 0.22);
+      if (glints) glints.material.uniforms.color.value.set(p.glints).lerp(base, 0.25);
+      group.remove(pot); disposeObj(pot);
+      pot = buildPot(potId, potColor(t), 0.25 + 0.08 * wS);
+      group.add(pot);
+    },
     update(env) {
       if (glints) { glints.material.uniforms.time.value = env.t; glints.material.uniforms.boost.value = 0.6 + 0.6 * (env.dark ?? 0); }
     },
-    dispose() {
-      group.traverse((o) => {
-        if (o.isInstancedMesh) o.dispose();
-        if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
-        if (o.material && !o.material.userData.shared) o.material.dispose();
-      });
-    },
+    dispose() { disposeObj(group); },
   };
 }

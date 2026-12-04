@@ -5,9 +5,21 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { rng, twinkle, TAU } from './draw-utils.js';
 
 export { THREE };
+export const whiten = (c, k) => new THREE.Color(c).lerp(new THREE.Color('#ffffff'), k);
 export const share = (o) => { o.userData.shared = true; return o; };
 
-// LRU caches. Evicted entries are disposed; three re-uploads them if a live object still uses them.
+// LRU caches. An evicted entry that nothing in the scene uses is disposed. One still in use stops being shared, so
+// the item that owns it frees it on its own disposal (disposing it now would only re-upload it and then leak it).
+let liveScene = null; // set from env by mat()/envMap()
+function inUse(res) {
+  let used = false;
+  liveScene?.traverse((o) => {
+    if (used) return;
+    if (o.geometry === res) used = true;
+    for (const mt of [].concat(o.material ?? [])) for (const v of Object.values(mt)) if (v === res) used = true;
+  });
+  return used;
+}
 function lru(max) {
   const m = new Map();
   return (key, make) => {
@@ -15,7 +27,11 @@ function lru(max) {
     if (v) { m.delete(key); m.set(key, v); return v; }
     v = share(make());
     m.set(key, v);
-    if (m.size > max) { const [k, old] = m.entries().next().value; m.delete(k); old.dispose?.(); }
+    if (m.size > max) {
+      const [k, old] = m.entries().next().value;
+      m.delete(k);
+      if (inUse(old)) old.userData.shared = false; else old.dispose?.();
+    }
     return v;
   };
 }
@@ -40,6 +56,7 @@ export function canvasTex(key, w, h, paint, srgb = true, rx = 1, ry = 1) {
 /** One shared PMREM env map (three's procedural room) for reflections. */
 let envTex = null;
 export function envMap(env) {
+  if (env?.scene) liveScene = env.scene;
   if (!envTex && env?.renderer) {
     const pm = new THREE.PMREMGenerator(env.renderer), room = new RoomEnvironment();
     envTex = share(pm.fromScene(room, 0.04).texture);
@@ -54,12 +71,22 @@ export function envMap(env) {
  * p.glow = emissive intensity at full night (day keeps ~12% of it).
  */
 export function mat(root, env, p = {}, Ctor = THREE.MeshPhysicalMaterial) {
+  if (env?.scene) liveScene = env.scene;
   const { glow = 0, env: envI = p.metalness || p.transmission ? 1 : 0.45, ...rest } = p;
   const m = new Ctor(rest);
   if ('envMap' in m) { m.envMap = envMap(env); m.envMapIntensity = envI; }
   (root.userData.mats ||= []).push({ m, e: envI, glow });
   if (glow) m.emissiveIntensity = glow * (0.12 + 0.88 * (env?.dark || 0));
   return m;
+}
+
+/** Like mat(), but one material per key for every item (shared: item disposal skips it). Keys must be a small fixed set. */
+const matCache = new Map();
+export function sharedMat(key, root, env, p, Ctor) {
+  let e = matCache.get(key);
+  if (!e) { const tmp = { userData: {} }; share(mat(tmp, env, p, Ctor)); e = tmp.userData.mats[0]; matCache.set(key, e); }
+  (root.userData.mats ||= []).push(e);
+  return e.m;
 }
 
 const glowTexture = () => canvasTex('glow', 128, 128, (c, w) => {
@@ -99,13 +126,15 @@ export function addGlints(root, n, seed, r, c = new THREE.Vector3(), size = 0.9,
   const R = rng(seed), mtl = new THREE.SpriteMaterial({ map: sparkTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false });
   mtl.color.setScalar(1.6);
   const list = (root.userData.glints ||= []);
-  for (let i = 0; i < n * 4 && list.length < n; i++) {
+  for (let i = 0, added = 0; i < n * 4 && added < n; i++) {
     const y = R() * 2 - 1, a = R() * TAU, rr = Math.sqrt(1 - y * y), p = new THREE.Vector3(Math.cos(a) * rr, y, Math.sin(a) * rr);
     if (filter && !filter(p)) continue;
     const s = new THREE.Sprite(mtl);
     s.position.copy(p).multiplyScalar(r * 1.02).add(c);
     root.add(s);
+    s.visible = false; // until tick() sizes it
     list.push({ s, ph: R() * 40, size: r * size * (0.6 + R() * 0.6) });
+    added++;
   }
 }
 
@@ -117,7 +146,9 @@ export function tick(root, env) {
     if (x.glow) x.m.emissiveIntensity = x.glow * (0.12 + 0.88 * d);
   }
   for (const x of root.userData.sprites || []) x.s.material.opacity = Math.min(1, x.amt * (0.15 + 0.85 * d));
-  for (const g of root.userData.glints || []) { const k = twinkle(t, g.ph, 1.6, 8); g.s.visible = k > 0.03; g.s.scale.setScalar(g.size * k); }
+  // glints may hang on any child (baubles add them to the body): gather them once
+  if (!root.userData.allGlints) { root.userData.allGlints = []; root.traverse((o) => { if (o.userData.glints) root.userData.allGlints.push(...o.userData.glints); }); }
+  for (const g of root.userData.allGlints) { const k = twinkle(t, g.ph, 1.6, 8); g.s.visible = k > 0.03; g.s.scale.setScalar(g.size * k); }
 }
 
 // ---------- geometry builders ----------

@@ -22,8 +22,18 @@ const fresh = () => ({
 export const state = fresh();
 
 const undoStack = [];
+// Uploaded images are stored once and referenced from snapshots, so 60 undo steps don't each copy every photo.
+const images = new Map(), imageRefs = [];
+const IMG = '\u0000img:';
+const intern = (_, v) => {
+  if (typeof v !== 'string' || v.length < 1000 || !v.startsWith('data:')) return v;
+  let id = images.get(v);
+  if (id == null) { id = imageRefs.push(v) - 1; images.set(v, id); }
+  return IMG + id;
+};
+const revive = (_, v) => (typeof v === 'string' && v.startsWith(IMG) ? imageRefs[+v.slice(IMG.length)] : v);
 // Undo covers the tree and decorations only — found boxes and the room-light switch are progress/settings.
-const snapshot = () => JSON.stringify({ tree: state.tree, items: state.items, nextId: state.nextId });
+const snapshot = () => JSON.stringify({ tree: state.tree, items: state.items, nextId: state.nextId }, intern);
 
 /** Call BEFORE mutating state for an undoable change. */
 export function checkpoint() {
@@ -37,7 +47,7 @@ export const dropCheckpoint = () => undoStack.pop();
 export function undo() {
   const s = undoStack.pop();
   if (!s) return false;
-  Object.assign(state, JSON.parse(s));
+  Object.assign(state, JSON.parse(s, revive));
   return true;
 }
 
@@ -47,12 +57,16 @@ export function reset() {
   Object.assign(state, { tree: fresh().tree, items: [] });
 }
 
+const stripImages = (_, v) => (typeof v === 'string' && v.startsWith('data:image') ? null : v);
+/** Returns true (saved), 'partial' (saved without uploaded images: they didn't fit) or false. */
 export function save() {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(state));
     return true;
   } catch {
-    return false; // quota exceeded (large uploaded images) or storage blocked
+    // quota exceeded (large uploaded images): keep the progress and decorations rather than a stale older save
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ ...state, imagesDropped: true }, stripImages)); return 'partial'; }
+    catch { return false; }
   }
 }
 
@@ -61,11 +75,20 @@ export function load() {
     const s = localStorage.getItem(SAVE_KEY);
     if (!s) return false;
     const data = JSON.parse(s);
-    if (!data || typeof data !== 'object' || !Array.isArray(data.items) || typeof data.tree !== 'object') return false;
+    const obj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    if (!obj(data) || !Array.isArray(data.items) || !obj(data.tree)) return false;
     checkpoint();
     const base = fresh();
-    Object.assign(state, base, data, { tree: { ...base.tree, ...data.tree } });
-    return true;
+    const items = data.items.filter((i) => obj(i) && Number.isFinite(i.id) && i.cat && i.type && obj(i.opts));
+    const { imagesDropped, ...rest } = data;
+    Object.assign(state, base, rest, {
+      tree: { ...base.tree, ...data.tree },
+      spots: obj(data.spots) ? data.spots : {},
+      unlocked: obj(data.unlocked) ? data.unlocked : {},
+      items,
+      nextId: Math.max(Number.isFinite(data.nextId) ? data.nextId : 1, ...items.map((i) => i.id + 1)),
+    });
+    return imagesDropped ? 'partial' : true;
   } catch {
     return false;
   }

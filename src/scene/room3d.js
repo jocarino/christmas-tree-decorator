@@ -3,7 +3,7 @@
 // can glow) with animated doors/lids. The room owns the lighting: hemisphere + one key light that is the sun by day and
 // moonlight at night + the location's own point lights (fire, lamps) + env map.
 import * as THREE from 'three';
-import { TAU, clamp, rng } from './util3d.js';
+import { TAU, clamp, rng, hashStr } from './util3d.js';
 import * as TX from './roomtex.js';
 import { Builder, M, mul, pivot, boxGeo, rect, makeMats, visibleBox, makeEnvMap, snowfall } from './roomkit.js';
 import { MORE_LOCATIONS } from './locations3d.js';
@@ -513,7 +513,7 @@ export function buildRoom(env = {}, locId = 'house') {
   hint.add(halo, arrow, label);
   const sparkles = {};
   for (const s of SPOTS) {
-    const I = info[s.id], n = 9, pos = new Float32Array(n * 3), r = rng(s.id.length * 31);
+    const I = info[s.id], n = 9, pos = new Float32Array(n * 3), r = rng(hashStr(s.id));
     for (let i = 0; i < n; i++) pos.set([I.center.x + (r() - 0.5) * Math.max(0.4, I.size.x), I.center.y + (r() - 0.5) * Math.max(0.4, I.size.y) * 0.8, I.center.z + (r() - 0.5) * Math.max(0.4, I.size.z)], i * 3);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     const p = new THREE.Points(g, new THREE.PointsMaterial({ map: TX.sparkle(), size: 0.24, color: new THREE.Color('#ffe08a').multiplyScalar(1.6), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false }));
@@ -524,6 +524,7 @@ export function buildRoom(env = {}, locId = 'house') {
   const gold = new THREE.Color('#ffb627'), hoverCol = new THREE.Color('#fff0c0'), tmp = new THREE.Color();
   const lerp = THREE.MathUtils.lerp;
 
+  let lastKm = -1;
   function update(e) {
     const t = e.t ?? 0, dt = e.dt ?? 0.016, dark = clamp(e.dark ?? 0), cam = e.camera;
     // stage-set: hide whatever stands between an outside camera and the tree
@@ -537,6 +538,8 @@ export function buildRoom(env = {}, locId = 'house') {
     // lighting (night = room lights off; the location's fires, lamps and the moon remain)
     hemi.intensity = lerp(dayHemi, 0.15, dark);
     const km = THREE.MathUtils.smoothstep(dark, 0.25, 0.75);
+    let moving = km !== lastKm; // the shadow light swings while the room darkens: tell the engine to redraw shadows
+    lastKm = km;
     moonish(km);
     key.intensity = km < 0.5 ? lerp(2.3, 0.1, km * 2) : lerp(0.1, 0.9, km * 2 - 1);
     if (e.scene) e.scene.environmentIntensity = lerp(0.55, 0.15, dark);
@@ -549,6 +552,7 @@ export function buildRoom(env = {}, locId = 'house') {
       const I = info[s.id], found = e.spots?.[s.id] === 'found';
       I.open += ((found ? 1 : 0) - I.open) * Math.min(1, dt * 3);
       if (Math.abs(I.open - (found ? 1 : 0)) < 0.001) I.open = found ? 1 : 0;
+      if (I.open !== 0 && I.open !== 1) moving = true; // doors and lids swinging
       I.anim(I.open, finding);
       const isNext = finding && e.pointAt && e.nextSpot === s.id, isHover = finding && !found && e.hoverSpot === s.id;
       const goal = isNext ? 0.18 + 0.4 * pulse : 0;
@@ -574,15 +578,17 @@ export function buildRoom(env = {}, locId = 'house') {
       label.material = labelMats[e.nextSpot];
       label.position.set(I.center.x, up ? I.top + 0.78 : I.bottom - 0.78, I.center.z);
     }
+    return moving;
   }
 
   // textures are module-cached (shared); geometries and materials belong to this build
   function dispose() {
     group.traverse((o) => {
-      o.geometry?.dispose();
+      if (!o.isSprite) o.geometry?.dispose(); // all sprites share three's one module-level geometry
       for (const m of [].concat(o.material ?? [])) if (!m.userData.shared) m.dispose();
     });
     Object.values(labelMats).forEach((m) => m.dispose());
+    key.dispose(); // frees its shadow-map render target
   }
 
   return { group, spots, update, dispose };

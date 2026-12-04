@@ -1,9 +1,8 @@
-import { TAU, shade, rgba, mix, rng, twinkle, circle, ellipse, starPath, softShadow, capAndLoop, sprite, forStrand, pointIcon, strandIcon } from './draw-utils.js';
+import { TAU, col, shade, rgba, mix, rng, twinkle, circle, ellipse, starPath, softShadow, capAndLoop, sprite, forStrand, pointIcon, strandIcon } from './draw-utils.js';
 import { glint, hollyLeaf } from './baubles.js';
 import { drawBow, snowflakeArm } from './toppers.js';
-import { THREE, geo, canvasTex, mat, tick, makeBow, snowflakeGeo, bandGeo, tangentAt, glitterNormal, loopGeo, addGlints } from './three-utils.js';
+import { THREE, whiten, geo, canvasTex, mat, sharedMat, tick, makeBow, snowflakeGeo, bandGeo, tangentAt, glitterNormal, loopGeo, addGlints } from './three-utils.js';
 
-const col = (key = 'color', label = 'Colour') => ({ key, label, type: 'color' });
 const turnsOpt = { key: 'turns', label: 'Turns', type: 'range', min: 1, max: 10, step: 0.5 };
 const fromOpt = { key: 'from', label: 'Start (top)', type: 'range', min: 0, max: 0.9, step: 0.01 };
 const toOpt = { key: 'to', label: 'End (bottom)', type: 'range', min: 0.1, max: 1, step: 0.01 };
@@ -27,31 +26,22 @@ function strandLine(item, env, spacing) {
   forStrand(item, env, spacing, (pt, i) => { p[i === last + 1 ? 'lineTo' : 'moveTo'](pt.x, pt.y); last = i; });
   return p;
 }
-// Tinsel = a static base (cached like the other strands) + a light shimmer pass over only the strands currently catching light.
+// Tinsel icon = a static base + a light shimmer pass over only the strands currently catching light.
 const TINSEL_B = 5;
 const tinselColor = (o, b, back) => {
   const k = -0.55 + (b / (TINSEL_B - 1)) * 1.25;
   return b === TINSEL_B - 1 ? (back ? shade(o.color, 0.1) : 'rgba(255,255,245,0.95)') : shade(o.color, back ? Math.min(0, k) - 0.4 : Math.min(0.8, k));
 };
-const tinselGeo = new WeakMap();
 function tinselSegs(it, env) {
-  const path = env.strandPath(it), key = env.pass + '|' + (it.opts.fluff ?? 1);
-  let m = tinselGeo.get(path);
-  if (!m) tinselGeo.set(path, (m = new Map()));
-  let segs = m.get(key);
-  if (!segs) {
-    const L = 9 * (it.opts.fluff ?? 1), out = [];
-    forStrand(it, env, 2.4, (p, i) => {
-      const R = rng(i * 7 + 3);
-      for (let k = 0; k < 7; k++) {
-        const a = R() * TAU, l = L * (0.45 + R() * 0.6), ph = R() * 30 + p.s * 0.03;
-        out.push(p.x + Math.cos(a) * 1.5, p.y + Math.sin(a) * 1.5, p.x + Math.cos(a) * l, p.y + Math.sin(a) * l * 0.85 + l * 0.15, ph, R());
-      }
-    });
-    segs = new Float32Array(out);
-    m.set(key, segs);
-  }
-  return segs;
+  const L = 9 * (it.opts.fluff ?? 1), out = [];
+  forStrand(it, env, 2.4, (p, i) => {
+    const R = rng(i * 7 + 3);
+    for (let k = 0; k < 7; k++) {
+      const a = R() * TAU, l = L * (0.45 + R() * 0.6), ph = R() * 30 + p.s * 0.03;
+      out.push(p.x + Math.cos(a) * 1.5, p.y + Math.sin(a) * 1.5, p.x + Math.cos(a) * l, p.y + Math.sin(a) * l * 0.85 + l * 0.15, ph, R());
+    }
+  });
+  return new Float32Array(out);
 }
 function tinsel(ctx, it, env) {
   const o = it.opts, back = env.pass === 'back';
@@ -116,30 +106,8 @@ function popcorn(ctx, x, y, r, i, back) {
   const e = r * POP_EXT;
   ctx.drawImage(spr, x - e, y - e, e * 2, e * 2);
 }
-/** Static strands (no animation) are rendered once per pass into an offscreen canvas keyed on path + opts + zoom. */
-const stripCache = new WeakMap();
-function cachedStrand(ctx, it, env, draw) {
-  if (env.icon || env.pass === 'glow') return draw(ctx);
-  const path = env.strandPath(it), m = ctx.getTransform(), res = Math.hypot(m.a, m.b) || 1;
-  const key = env.pass + '|' + JSON.stringify(it.opts) + '|' + res.toFixed(3);
-  let e = stripCache.get(it);
-  if (!e || e.path !== path) stripCache.set(it, (e = { path, m: new Map() }));
-  let c = e.m.get(key);
-  if (!c) {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const p of path) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
-    const pad = 30; x0 = Math.floor(x0 - pad); y0 = Math.floor(y0 - pad); x1 = Math.ceil(x1 + pad); y1 = Math.ceil(y1 + pad);
-    const cv = document.createElement('canvas');
-    cv.width = Math.max(1, Math.ceil((x1 - x0) * res)); cv.height = Math.max(1, Math.ceil((y1 - y0) * res));
-    const x = cv.getContext('2d');
-    x.setTransform(res, 0, 0, res, -x0 * res, -y0 * res);
-    draw(x);
-    c = { cv, x0, y0, w: cv.width / res, h: cv.height / res };
-    if (e.m.size > 6) e.m.clear();
-    e.m.set(key, c);
-  }
-  ctx.drawImage(c.cv, c.x0, c.y0, c.w, c.h);
-}
+// 2D strand drawing only runs for tray/box icons now (the tree is 3D), so there is nothing to cache.
+const cachedStrand = (ctx, it, env, draw) => draw(ctx);
 const ribbon = (ctx, it, env) => cachedStrand(ctx, it, env, (c) => ribbonDraw(c, it, env));
 function ribbonDraw(ctx, it, env) {
   // A flat band lying on the cone: its width runs down the tree surface, so offset vertically (not along the path normal).
@@ -603,7 +571,6 @@ export const EXTRAS = [
 
 // ======================= 3D =======================
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _t = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
-const whiten = (c, k) => new THREE.Color(c).lerp(new THREE.Color('#ffffff'), k);
 const sphere = () => geo('x-sphere', () => new THREE.SphereGeometry(1, 16, 12));
 const sphereHi = () => geo('x-sphereHi', () => new THREE.SphereGeometry(1, 28, 20));
 const sideOf = (t, n, out) => out.crossVectors(t, n).normalize(); // in the foliage surface, across the strand
@@ -662,9 +629,21 @@ const STRAND3 = {
   tinsel(root, env, it) {
     const o = it.opts, pts = env.resample(env.strandPath(it), 0.012), K = 9, n = pts.length * K;
     const blade = geo('x-blade', () => new THREE.PlaneGeometry(0.0045, 1).translate(0, 0.5, 0));
-    const m = mat(root, env, { color: o.color, metalness: 1, roughness: 0.32, side: THREE.DoubleSide, env: 0.9 }, THREE.MeshStandardMaterial);
-    const im = instanced(root, blade, m, n), R = rng(7), L = 0.055 * (o.fluff ?? 1);
-    const base = new Float32Array(n), ph = new Float32Array(n), col = new THREE.Color();
+    const P = { color: o.color, metalness: 1, roughness: 0.32, side: THREE.DoubleSide, env: 0.9 };
+    const m = mat(root, env, P, THREE.MeshStandardMaterial);
+    // Shimmer runs in the shader: instanceColor carries (base brightness, phase) and the GPU applies the travelling wave,
+    // instead of rewriting and re-uploading thousands of blade colours every frame.
+    const bm = mat(root, env, P, THREE.MeshStandardMaterial), uT = { value: 0 };
+    bm.onBeforeCompile = (sh) => {
+      sh.uniforms.uT = uT;
+      sh.vertexShader = 'uniform float uT;\n' + sh.vertexShader.replace('#include <color_vertex>', `#include <color_vertex>
+        #ifdef USE_INSTANCING_COLOR
+          vColor.xyz = vec3(instanceColor.r * (1.0 + 1.6 * pow(max(0.0, sin(uT + instanceColor.g)), 12.0)));
+        #endif`);
+    };
+    bm.customProgramCacheKey = () => 'tinsel-shimmer';
+    const im = instanced(root, blade, bm, n), R = rng(7), L = 0.055 * (o.fluff ?? 1);
+    const col = new THREE.Color();
     let j = 0;
     pts.forEach((p, i) => {
       tangentAt(pts, i, _t);
@@ -676,13 +655,13 @@ const STRAND3 = {
         const x = _t.clone().addScaledVector(y, -_t.dot(y)).normalize(), z = new THREE.Vector3().crossVectors(x, y);
         _m.makeBasis(x, y, z).scale(_s.set(1, L * (0.5 + R() * 0.7), 1)).setPosition(p);
         im.setMatrixAt(j, _m);
-        base[j] = 0.55 + R() * 0.7; ph[j] = R() * 30 + p.s * 4;
-        im.setColorAt(j, col.setScalar(base[j]));
+        const base = 0.55 + R() * 0.7, ph = R() * 30 + p.s * 4;
+        im.setColorAt(j, col.setRGB(base, ph, 0));
       }
     });
     const core = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.length > 1 ? pts : [new THREE.Vector3(), new THREE.Vector3(0, 0.01, 0)]), Math.min(1200, pts.length), 0.004, 4), m);
     root.add(core);
-    root.userData.tinsel = { im, base, ph };
+    root.userData.tinsel = uT;
   },
   'beads-red'(root, env, it) {
     const m = mat(root, env, { color: '#ffffff', roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
@@ -730,8 +709,9 @@ const STRAND3 = {
 STRAND3['tinsel-gold'] = STRAND3['tinsel-silver'] = STRAND3.tinsel;
 
 // ---------- points on the tree (unit space, scaled by item.size; origin = hook, hang −Y, out +Z) ----------
-const hook = (root, env, color = '#c9a24e', y = 0) => {
-  const l = new THREE.Mesh(loopGeo(), mat(root, env, { color, metalness: 1, roughness: 0.3 }, THREE.MeshStandardMaterial));
+const hook = (root, env, color = '#c9a24e', y = 0, own = false) => { // own: the colour is a user option, so don't cache it
+  const p = { color, metalness: 1, roughness: 0.3 };
+  const l = new THREE.Mesh(loopGeo(), own ? mat(root, env, p, THREE.MeshStandardMaterial) : sharedMat('hook|' + color, root, env, p, THREE.MeshStandardMaterial));
   l.position.y = y - 0.08;
   return l;
 };
@@ -873,7 +853,7 @@ const POINT3 = {
     const body = new THREE.Mesh(latheG('x-bell', [[0.62, -1.2], [0.64, -1.13], [0.52, -1.04], [0.44, -0.82], [0.4, -0.58], [0.32, -0.38], [0.17, -0.28], [0.001, -0.26]]), metal);
     const clapper = new THREE.Mesh(sphere(), metal); clapper.scale.setScalar(0.13); clapper.position.y = -1.13;
     const bow = makeBow(root, env, o.color2, 0.7); bow.scale.setScalar(0.5); bow.position.set(0, -0.28, 0.2);
-    swing.add(body, clapper, bow, hook(root, env, o.color, 0));
+    swing.add(body, clapper, bow, hook(root, env, o.color, 0, true));
     root.add(swing);
     root.userData.anim = (t, it) => { swing.rotation.z = Math.sin(t * 1.8 + (it.id | 0)) * 0.12; clapper.position.x = Math.sin(t * 1.8 + (it.id | 0) - 0.6) * 0.06; };
   },
@@ -897,7 +877,13 @@ function wrapTex(o) {
     c.fillStyle = c2;
     if (o.pattern === 'stripes') for (let x = -w; x < w * 2; x += w / 4) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x + w * 0.09, 0); c.lineTo(x + w * 0.09 + w, w); c.lineTo(x + w, w); c.fill(); }
     else if (o.pattern === 'dots') { for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { circle(c, (x + (y % 2) * 0.5) * w / 4 + w / 8, y * w / 4 + w / 8, w * 0.045); c.fill(); if (y % 2 && x === 3) { circle(c, w / 8 - w / 8, y * w / 4 + w / 8, w * 0.045); c.fill(); } } }
-    else if (o.pattern === 'stars') for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) { starPath(c, 5, w * 0.08, w * 0.035, -Math.PI / 2, (x + (y % 2) * 0.5) * w / 3 + w / 6, y * w / 3 + w / 6); c.fill(); }
+    else if (o.pattern === 'stars') {
+      // even row count so the half-step stagger continues into the next tile; odd rows' last star straddles the seam
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 3; x++) {
+        const cx = (x + (y % 2) * 0.5) * w / 3 + w / 6, cy = y * w / 4 + w / 8;
+        for (const dx of cx + w * 0.08 > w ? [0, -w] : [0]) { starPath(c, 5, w * 0.08, w * 0.035, -Math.PI / 2, cx + dx, cy); c.fill(); }
+      }
+    }
   });
 }
 /** Box with UVs in unit-space metres / TILE so the pattern keeps its scale on every face. */
@@ -995,8 +981,9 @@ const FLOOR3 = {
   },
 };
 function skirtTex(o) {
-  return canvasTex(`x-skirt|${o.pattern}|${o.color}|${o.color2}`, 1024, 1024, (c, S) => {
-    const h = S / 2;
+  return canvasTex(`x-skirt|${o.pattern}|${o.color}|${o.color2}`, 512, 512, (c) => {
+    c.scale(0.5, 0.5); // drawn in 1024 units: 512² is plenty and it's repainted for each colour picked
+    const S = 1024, h = S / 2;
     c.fillStyle = o.color; c.fillRect(0, 0, S, S);
     if (o.pattern === 'plaid') {
       c.save(); c.translate(h, h); c.rotate(Math.PI / 4);
@@ -1033,14 +1020,8 @@ function build3d(id, it, env) {
   root.scale.setScalar(it.size);
   return root;
 }
-const _c = new THREE.Color();
 function update3d(obj, it, env) {
   tick(obj, env);
   obj.userData.anim?.(env.t || 0, it);
-  const ts = obj.userData.tinsel;
-  if (ts) { // shimmer: a travelling wave brightens a fraction of the blades
-    const t = (env.t || 0) * 2.2, { im, base, ph } = ts;
-    for (let i = 0; i < base.length; i++) { const k = Math.max(0, Math.sin(t + ph[i])); im.setColorAt(i, _c.setScalar(base[i] * (1 + 1.6 * k ** 12))); }
-    im.instanceColor.needsUpdate = true;
-  }
+  if (obj.userData.tinsel) obj.userData.tinsel.value = (env.t || 0) * 2.2; // shimmer wave (see the tinsel shader)
 }

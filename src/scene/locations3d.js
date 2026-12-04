@@ -102,14 +102,15 @@ const CABIN = {
 
     const stoveLight = light('#ff8636', 4, sx, 0.5, sz + 0.6), lanternLight = light('#ffc27a', 2, 2.9, 1.0, 1.6);
     const snowshoe = (B2, x) => {
-      B2.add(X.shoe, new THREE.TorusGeometry(0.14, 0.014, 6, 24).scale(1, 1.9, 1), M(x, 1.45, 0.02), { cast: false });
-      for (let i = -2; i <= 2; i++) B2.box(X.strap, null, x - 0.12, 1.45 + i * 0.08, 0.015, x + 0.12, 1.46 + i * 0.08, 0.025, { cast: false });
-      B2.box(X.shoe, null, x - 0.012, 1.18, 0.01, x + 0.012, 1.72, 0.03, { cast: false });
+      const z = -0.52; // the wall plane beside the cupboard (its back is at local z -0.5, the wall at -0.55)
+      B2.add(X.shoe, new THREE.TorusGeometry(0.14, 0.014, 6, 24).scale(1, 1.9, 1), M(x, 1.45, z), { cast: false });
+      for (let i = -2; i <= 2; i++) B2.box(X.strap, null, x - 0.12, 1.45 + i * 0.08, z - 0.005, x + 0.12, 1.46 + i * 0.08, z + 0.005, { cast: false });
+      B2.box(X.shoe, null, x - 0.012, 1.18, z - 0.01, x + 0.012, 1.72, z + 0.01, { cast: false });
     };
     return {
       makers: {
-        'cabin-woodbox': () => chestSpot(mat, M(2.85, 0, -3.1, -0.2), {
-          w: 0.6, h: 0.4, d: 0.4, body: X.wood, band: X.bark,
+        'cabin-woodbox': () => chestSpot(mat, M(2.85, 0, -2.95, -0.2), {
+          w: 0.6, h: 0.4, d: 0.4, body: X.wood, band: X.bark, open: 1.6, // back wall at z -3.5
           dress: (B2) => { for (const [x, y, z, ry] of [[-0.48, 0.07, 0.05, 0.2], [-0.5, 0.07, -0.12, -0.1], [-0.49, 0.2, -0.03, 0.05]]) B2.add(X.bark, new THREE.CylinderGeometry(0.065, 0.07, 0.45, 9).rotateX(Math.PI / 2), M(x, y, z, ry)); },
           lidDress: (B2) => B2.add(X.bark, new THREE.CylinderGeometry(0.06, 0.065, 0.42, 9).rotateZ(Math.PI / 2), M(0, 0.15, 0.2)),
         }),
@@ -118,8 +119,8 @@ const CABIN = {
           w: 0.8, h: 1.9, depth: 0.5, body: X.trim, door: X.wood, dress: (B2) => { snowshoe(B2, -0.85); snowshoe(B2, -1.18); },
         }),
         'cabin-shelf': () => boxSpot(mat, M(-1.95, 2.24, -3.34, 0.1), { w: 0.16, h: 0.24, d: 0.12 }),
-        'cabin-trunk': () => chestSpot(mat, M(-2.0, 0, -3.22, 0.05), {
-          w: 0.85, h: 0.42, d: 0.42, body: mat.chest, band: X.strap,
+        'cabin-trunk': () => chestSpot(mat, M(-2.0, 0, -3.05, 0.05), {
+          w: 0.85, h: 0.42, d: 0.42, body: mat.chest, band: X.strap, open: 1.6, // back wall at z -3.5
           lidDress: (B2) => B2.rbox(mat.tartan, null, -0.3, 0.09, 0.06, 0.3, 0.16, 0.36, 0.03),
         }),
       },
@@ -422,8 +423,9 @@ const LIGHTHOUSE = {
     sea.position.y = 1.5; G.base.add(sea);
     // window mullions: separate meshes so the ones between an outside camera and the tree can hide
     const mullions = [];
+    const mullionGeo = new THREE.BoxGeometry(0.07, 1.7, 0.07);
     for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * TAU, m = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.7, 0.07), X.frame);
+      const a = (i / 16) * TAU, m = new THREE.Mesh(mullionGeo, X.frame);
       m.position.set(Math.sin(a) * (LR - 0.03), 1.85, Math.cos(a) * (LR - 0.03)); m.rotation.y = a; m.userData.a = a;
       G.base.add(m); mullions.push(m);
     }
@@ -436,7 +438,7 @@ const LIGHTHOUSE = {
     const lampGlow = glowSprite(G.base, lampC.x, lampC.y, lampC.z, 1.2, '#ffe0a0');
     const snow = snowfall(G.base, [-8, 8], [-1, 5], [-9.5, -4.4], 500, 17);
     const lampLight = light('#ffe0a0', 3, lampC.x, lampC.y, lampC.z), keeperLight = light('#ffc27a', 1.5, 1.5, 2.2, 1.5);
-    const CHEST = [3.1, -1.3], LOCKER = [2.0, -3.0], CHART = [-2.6, -1.6], CRATE = [2.7, -2.3];
+    const CHEST = [3.1, -1.3], LOCKER = [1.85, -2.75], CHART = [-2.6, -1.6], CRATE = [2.65, -2.25]; // locker + net clear the 3.9 m wall
     return {
       makers: {
         // the lamp: a square plinth whose front has the door, and the lens on top (all part of the spot)
@@ -499,8 +501,9 @@ const LIGHTHOUSE = {
 };
 
 // ======================================================================================= village square
-let SKY = null; // the snowy-night picture tiled three times round the square (cached like the other textures)
-const skyTex = () => { if (!SKY) { SKY = TX.night().clone(); SKY.wrapS = THREE.RepeatWrapping; SKY.repeat.set(3, 1); SKY.needsUpdate = true; } return SKY; };
+// The snowy-night picture tiled three times round the square. Same texture as the windows (not a clone, which would
+// upload it twice): repeat wrapping doesn't change it inside 0..1, and the tiling lives in the sky cylinder's UVs.
+const skyTex = () => { const t = TX.night(); if (t.wrapS !== THREE.RepeatWrapping) { t.wrapS = THREE.RepeatWrapping; t.needsUpdate = true; } return t; };
 const VILLAGE = {
   id: 'village', name: 'Village square',
   hemi: ['#cfd9ff', '#7a8098', 0.95],
@@ -557,11 +560,15 @@ const VILLAGE = {
     B.add(mat.iron, new THREE.ConeGeometry(0.16, 0.14, 4), M(LP[0], 2.79, LP[1]));
     B.add(mat.garland, new THREE.TorusGeometry(0.14, 0.04, 8, 20), M(LP[0], 2.0, LP[1] + 0.06), { cast: false });
     B.finish(G.base);
-    const sky = new THREE.Mesh(new THREE.CylinderGeometry(15, 15, 9, 48, 1, true), X.sky); sky.position.y = 3.3; G.base.add(sky);
+    const skyGeo = new THREE.CylinderGeometry(15, 15, 9, 48, 1, true), skyUV = skyGeo.attributes.uv;
+    for (let i = 0; i < skyUV.count; i++) skyUV.setX(i, skyUV.getX(i) * 3);
+    const sky = new THREE.Mesh(skyGeo, X.sky); sky.position.y = 3.3; G.base.add(sky);
     const top = new THREE.Mesh(new THREE.SphereGeometry(15, 24, 8, 0, TAU, 0, Math.PI / 2), X.skyTop); top.position.y = 7.7; G.base.add(top);
     const lampGlow = glowSprite(G.base, LP[0], 2.6, LP[1], 0.8);
     const snow = snowfall(G.base, [-6, 6], [0, 5], [-5, 4.5], 800, 19);
     const lampLight = light('#ffc27a', 3, LP[0], 2.5, LP[1]);
+    // every location has 2 point lights: the count is part of each lit material's shader, so a mismatch recompiles them all
+    const fillLight = light('#9fb0ff', 0.4, 0, 3.5, 3);
     const STALL = [-2.2, -3.4], SNOWMAN = [1.7, -2.3], POST = [3.0, -2.9], HUT = [-2.7, -1.2], SLEIGH = [1.8, 1.2];
     return {
       makers: {
@@ -620,7 +627,7 @@ const VILLAGE = {
         }),
       },
       parentOf: { 'square-stall': G.base, 'square-snowman': G.base, 'square-postbox': G.base, 'square-hut': G.base, 'square-sleigh': G.base },
-      lights: [lampLight],
+      lights: [lampLight, fillLight],
       update(e, dark, t, dt) {
         lampLight.intensity = lerp(1.5, 4.5, dark);
         X.lampGlass.emissiveIntensity = lerp(0.6, 2, dark);

@@ -1,5 +1,7 @@
 // Shared drawing helpers for baubles / toppers / extras.
 export const TAU = Math.PI * 2;
+/** Colour option for a catalogue entry. */
+export const col = (key = 'color', label = 'Colour') => ({ key, label, type: 'color' });
 
 const rgbCache = new Map();
 export function rgb(hex) {
