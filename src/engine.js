@@ -214,7 +214,7 @@ function cheapGlass(obj) {
 function disposeTree(obj) {
   obj.traverse((o) => {
     if (o.isInstancedMesh) o.dispose(); // frees per-instance GPU buffers
-    if (o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
+    if (o.geometry && !o.geometry.userData?.shared && !o.isSprite) o.geometry.dispose(); // sprites share three's one geometry
     const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
     for (const m of mats) {
       if (m.userData?.shared) continue;
@@ -549,10 +549,11 @@ let drag = null, hoverAt = null;
 let onSpotClick = () => {};
 let onMiss = () => {};
 let toast = () => {};
-let wheelBurst = 0;
+let wheelBurst = 0, wheelItem = null;
 
 function pointerDown(e) {
-  if (e.button !== 0 || drag) return; // a second finger belongs to OrbitControls (pinch), not to our drag
+  if (drag) { drag.multi = true; return; } // a second finger belongs to OrbitControls (pinch); the release is no click
+  if (e.button !== 0) return;
   if (ui.drawPathFor) {
     const h = hitTree(e.clientX, e.clientY);
     drag = { id: e.pointerId, mode: 'path', points: h ? [h.point] : [] };
@@ -576,6 +577,7 @@ function pointerDown(e) {
 }
 
 function pointerMove(e) {
+  if (drag && e.pointerType === 'mouse' && e.buttons === 0) { pointerUp(e, true); return; } // released outside the window
   if (drag && e.pointerId !== drag.id) return;
   if (!drag || drag.mode === 'orbit') {
     if (ui.phase === 'find') {
@@ -592,7 +594,8 @@ function pointerMove(e) {
     const last = drag.points[drag.points.length - 1];
     if (h && (!last || last.distanceTo(h.point) > 0.03)) drag.points.push(h.point);
   } else if (drag.mode === 'move') {
-    const it = drag.item;
+    const it = state.items.find((i) => i.id === drag.item.id); // undo mid-drag swaps item objects
+    if (!it) return;
     const p = it.anchor === 'floor' ? hitFloor(e.clientX, e.clientY) : hitTree(e.clientX, e.clientY)?.point;
     if (!p) return;
     if (!drag.moved) { checkpoint(); drag.moved = true; }
@@ -602,14 +605,14 @@ function pointerMove(e) {
   }
 }
 
-function pointerUp(e) {
+function pointerUp(e, cancel = e.type === 'pointercancel') {
   if (drag && e.pointerId !== drag.id) return;
   controls.enabled = true;
   const d = drag;
   drag = null;
   if (!d) return;
   if (d.mode === 'orbit') {
-    const click = Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5;
+    const click = !cancel && !d.multi && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5;
     if (click && d.spot) onSpotClick(d.spot);
     else if (click && ui.phase === 'find') onMiss();
     else if (click && ui.phase !== 'find') select(null); // plain click on empty space
@@ -639,7 +642,8 @@ function wheel(e) {
   e.stopImmediatePropagation();
   const scale = Math.max(0.3, Math.min(4, it.scale * (e.deltaY < 0 ? 1.08 : 1 / 1.08)));
   if (scale === it.scale) return; // already at the limit: no empty undo step
-  if (!wheelBurst) checkpoint(); // one undo step per burst of wheel ticks
+  if (!wheelBurst || wheelItem !== it) checkpoint(); // one undo step per burst of wheel ticks (undo swaps item objects)
+  wheelItem = it;
   clearTimeout(wheelBurst);
   wheelBurst = setTimeout(() => (wheelBurst = 0), 400);
   it.scale = scale;
@@ -653,7 +657,8 @@ function setRoom() {
   room = buildRoom(env, roomLoc);
   scene.add(room.group);
   // compile the new room while the old one still holds the shared shader programs, so they aren't deleted and rebuilt
-  if (old) { renderer.compile(scene, camera); scene.remove(old.group); old.dispose(); }
+  // (old group detached first: compile() uses every visible light, and both rooms' lights together are never drawn)
+  if (old) { scene.remove(old.group); renderer.compile(scene, camera); old.dispose(); }
   ui.hoverSpot = null;
   shadowDirty = true;
 }

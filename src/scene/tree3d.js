@@ -468,7 +468,7 @@ export function buildTree(tree, env) {
 
   // pot
   const potColor = (t) => t.potColor || POTS.find((x) => x.id === potId).defaultColor;
-  let pot = buildPot(potId, potColor(tree), 0.25 + 0.08 * wS);
+  let potNow = potColor(tree), colorNow = tree.color, pot = buildPot(potId, potNow, 0.25 + 0.08 * wS);
   group.add(pot);
 
   // tinsel glints
@@ -507,6 +507,14 @@ export function buildTree(tree, env) {
     geom: { baseY, topY, height, maxRadius: maxR, radiusAt, hitMesh, hooks },
     /** New tree / pot colour without rebuilding the shape (colour pickers fire on every drag step). */
     recolor(t) {
+      if (potColor(t) !== potNow) { // pot only: cheap rebuild of its few materials
+        potNow = potColor(t);
+        group.remove(pot); disposeObj(pot);
+        pot = buildPot(potId, potNow, 0.25 + 0.08 * wS);
+        group.add(pot);
+      }
+      if (t.color === colorNow) return; // pot colour drags mustn't repaint thousands of sprigs
+      colorNow = t.color;
       base.set(t.color);
       for (let i = 0; i < count; i++) {
         const k = order[i] * 5;
@@ -515,9 +523,6 @@ export function buildTree(tree, env) {
       fol.instanceColor.needsUpdate = true;
       core.material.color.copy(base).multiplyScalar(puff ? 0.55 : p.metal ? 0.18 : 0.22);
       if (glints) glints.material.uniforms.color.value.set(p.glints).lerp(base, 0.25);
-      group.remove(pot); disposeObj(pot);
-      pot = buildPot(potId, potColor(t), 0.25 + 0.08 * wS);
-      group.add(pot);
     },
     update(env) {
       if (glints) { glints.material.uniforms.time.value = env.t; glints.material.uniforms.boost.value = 0.6 + 0.6 * (env.dark ?? 0); }

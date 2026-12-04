@@ -57,17 +57,19 @@ export function reset() {
   Object.assign(state, { tree: fresh().tree, items: [] });
 }
 
-const stripImages = (_, v) => (typeof v === 'string' && v.startsWith('data:image') ? null : v);
-/** Returns true (saved), 'partial' (saved without uploaded images: they didn't fit) or false. */
+/** Returns true (saved), 'partial' (saved without some uploaded images: they didn't fit) or false. */
 export function save() {
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(state));
-    return true;
-  } catch {
-    // quota exceeded (large uploaded images): keep the progress and decorations rather than a stale older save
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ ...state, imagesDropped: true }, stripImages)); return 'partial'; }
-    catch { return false; }
+  // on quota errors drop images biggest first, only as many as needed, rather than keep a stale older save
+  const imgs = [...new Set(state.items.flatMap((i) => Object.values(i.opts).filter((v) => typeof v === 'string' && v.startsWith('data:image'))))]
+    .sort((a, b) => b.length - a.length);
+  const drop = new Set();
+  for (let k = 0; k <= imgs.length; k++) {
+    try {
+      localStorage.setItem(SAVE_KEY, drop.size ? JSON.stringify({ ...state, imagesDropped: true }, (_, v) => (drop.has(v) ? null : v)) : JSON.stringify(state));
+      return drop.size ? 'partial' : true;
+    } catch { if (k < imgs.length) drop.add(imgs[k]); } // quota exceeded, or storage blocked (then every try fails)
   }
+  return false;
 }
 
 export function load() {

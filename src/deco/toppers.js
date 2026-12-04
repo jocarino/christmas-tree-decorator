@@ -28,7 +28,7 @@ function topper(id, name, opts, options, draw, cfg = {}) {
     id, name, category: 'toppers', kind: 'point', anchor: 'tree', snap: 'top', unique: true, layer: 'normal',
     glow: !!cfg.glow, size: 0.2, opts, options,
     build3d: (it, env) => build3d(id, it, env),
-    update3d,
+    update3d, liveOpts: ['glowAmt'],
     draw(ctx, it, env) {
       const r = it.size, o = it.opts;
       if (env.pass === 'glow') {
@@ -500,12 +500,12 @@ const BUILD = {
 
 function build3d(id, it, env) {
   const root = new THREE.Group();
-  BUILD[id](root, env, it.opts);
+  BUILD[id](root, env, { ...it.opts, glowAmt: 1 }); // built at glow 1; update3d scales it live by glowAmt
   root.scale.setScalar(it.size);
   root.position.y = -0.22 * it.size; // sink the socket over the leader so the topper sits on the tree, not above it
   return root;
 }
 function update3d(obj, it, env) {
-  tick(obj, env);
+  tick(obj, env, it.opts.glowAmt ?? 1);
   obj.userData.anim?.(env.t || 0);
 }
