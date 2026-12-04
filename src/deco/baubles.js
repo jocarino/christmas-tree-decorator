@@ -1,10 +1,9 @@
-import { TAU, shade, rgba, rng, twinkle, circle, ellipse, softShadow, sphereShade, capAndLoop, pointIcon } from './draw-utils.js';
-import { THREE, geo, canvasTex, mat, tick, addGlints, loopGeo, glitterNormal } from './three-utils.js';
+import { TAU, col, shade, rgba, rng, twinkle, circle, ellipse, softShadow, sphereShade, capAndLoop, pointIcon } from './draw-utils.js';
+import { THREE, geo, canvasTex, mat, sharedMat, tick, addGlints, loopGeo, glitterNormal } from './three-utils.js';
 
 const CAPS = { gold: '#d6b25e', silver: '#c9ccd2', copper: '#c27a4a' };
 const capOpt = { key: 'cap', label: 'Cap', type: 'select', choices: [{ value: 'gold', label: 'Gold' }, { value: 'silver', label: 'Silver' }, { value: 'copper', label: 'Copper' }] };
 const finishOpt = { key: 'finish', label: 'Finish', type: 'select', choices: [{ value: 'gloss', label: 'Glossy' }, { value: 'satin', label: 'Satin' }, { value: 'matte', label: 'Matte' }] };
-const col = (key = 'color', label = 'Colour') => ({ key, label, type: 'color' });
 const FINISH = { gloss: { spec: 1 }, satin: { spec: 0.75, matte: true }, matte: { spec: 0.45, matte: true, rim: 0.3 } };
 const hash = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
 
@@ -564,7 +563,8 @@ function build3d(id, it, env) {
   }
   const m = mat(root, env, p);
   // cap + loop
-  const metal = mat(root, env, { color: CAPS[o.cap] || CAPS.gold, metalness: 1, roughness: 0.28 }, THREE.MeshStandardMaterial);
+  const capCol = CAPS[o.cap] || CAPS.gold;
+  const metal = sharedMat('cap|' + capCol, root, env, { color: capCol, metalness: 1, roughness: 0.28 }, THREE.MeshStandardMaterial);
   const loop = new THREE.Mesh(loopGeo(), metal);
   loop.position.y = -0.08;
   const cap = new THREE.Mesh(capGeo(), metal);

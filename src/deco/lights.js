@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-const TAU = Math.PI * 2;
+import { TAU } from './draw-utils.js';
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const frac = (v) => v - Math.floor(v);
 
@@ -371,25 +371,10 @@ function netLayout(item, g, sp) {
   return { bulbs, wires, n: bulbs.length };
 }
 
-/** Net lights redrawn along a user path: a 3-row diamond mesh band centred on the path. */
-function netBand(item, path, sp, resample) {
-  const pts = resample(path, sp * 0.5), w = sp * 0.45, grid = [], bulbs = [], wires = [];
-  pts.forEach((p, i) => {
-    const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
-    const l = Math.hypot(q.x - o.x, q.y - o.y) || 1, nx = (o.y - q.y) / l, ny = (q.x - o.x) / l;
-    grid.push([-1, 0, 1].map((k) => ((i + k) & 1 ? null : { x: p.x + nx * w * k, y: p.y + ny * w * k, z: p.z, s: p.s })));
-  });
-  for (let i = 0; i < grid.length - 1; i++) {
-    grid[i].forEach((p, k) => { if (p) for (const q of [grid[i + 1][k - 1], grid[i + 1][k + 1]]) if (q) wires.push([p, q]); });
-  }
-  grid.flat().filter(Boolean).forEach((p, i) => bulbs.push({ ...p, i, h: hash(item.id, i), a: 0 }));
-  return { bulbs, wires, n: bulbs.length };
-}
-
 function layout(type, item, path, g, resample, T) {
   const o = item.opts, sp = Math.max(4, +o.spacing || type.opts.spacing), id = item.id | 0;
   let L;
-  if (type.layout === 'net') L = item.mode === 'path' && path.length > 1 ? netBand(item, path, sp, resample) : netLayout(item, g, sp);
+  if (type.layout === 'net') L = netLayout(item, g, sp); // 2D layout only draws icons, which never have a drawn path
   else {
     const bulbs = [], wires = [path], pts = path.length > 1 ? resample(path, sp) : [];
     const mult = type.layout === 'drop' ? 6 : type.layout === 'cluster' ? 4 : 1;
@@ -844,7 +829,7 @@ function build3d(item, env) {
   if (L.wire) group.add(noRay(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path), Math.min(1200, path.length * 2), wireR, 4), wireMatFor(type.wire))));
   if (L.segs.length) {
     const g = new THREE.BufferGeometry().setFromPoints(L.segs);
-    group.add(noRay(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: type.wire, transparent: true, opacity: 0.85 }))));
+    group.add(noRay(new THREE.LineSegments(g, lineMat(type.wire))));
   }
   if (!nb) return group;
   for (const part of st.parts) {
@@ -876,12 +861,18 @@ function build3d(item, env) {
   return group;
 }
 
+// one material per wire colour / halo size (a handful of fixed values), shared by every strand
+const lineMats = new Map(), haloMats = new Map();
+const lineMat = (c) => lineMats.get(c) ?? lineMats.set(c, sharedM(new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.85 }))).get(c);
+const haloMat = (size) => haloMats.get(size) ?? haloMats.set(size, sharedM(new THREE.PointsMaterial({ size, map: haloTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true }))).get(size);
+const sharedM = (m) => { m.userData.shared = true; return m; };
+
 /** Soft additive halo per bulb (night bokeh): one Points cloud per string, colours written in update3d. */
 function addHalo(group, U, hp, size, hw, strength) {
   const hg = new THREE.BufferGeometry();
   hg.setAttribute('position', new THREE.BufferAttribute(hp, 3));
   hg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(hp.length), 3).setUsage(THREE.DynamicDrawUsage));
-  const halo = noRay(new THREE.Points(hg, new THREE.PointsMaterial({ size, map: haloTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true })));
+  const halo = noRay(new THREE.Points(hg, haloMat(size)));
   halo.renderOrder = 2;
   Object.assign(U, { halo: hg.attributes.color, haloObj: halo, hw, hstr: strength });
   group.add(halo);
@@ -912,14 +903,23 @@ function bulbColor(U, pattern, f, i, n, s, h, ci, T, seed, bright) {
 const CAP = 2.6, LCAP = 1.5; // max channel / max luminance of a bulb's emissive
 const _m = new THREE.Matrix4(), _m2 = new THREE.Matrix4();
 
+// Pattern time per strand, advanced by dt * speed: T = t * speed would jump the pattern on every Speed slider step.
+const phase = new Map(); // item id -> pattern time (survives rebuilds and undo)
+
 function update3d(obj, item, env) {
   const U = obj.userData.lt;
   if (!U || !U.n) return;
   const ha = U.halo.array;
-  const o = item.opts, T = env.t * (o.speed ?? 1), bright = o.brightness ?? 1, seed = item.id | 0;
+  const o = item.opts, bright = o.brightness ?? 1, seed = item.id | 0;
+  const T = (phase.get(seed) ?? 0) + (env.dt || 0) * (o.speed ?? 1);
+  phase.set(seed, T);
   const pattern = o.pattern || this.opts.pattern, f = PAT[pattern] || PAT.steady, dark = env.dark;
+  // steady colours only change with the room light / brightness: skip rewriting and re-uploading them otherwise
+  const sig = pattern === 'steady' ? dark.toFixed(3) + '|' + bright : null;
+  const still = sig !== null && U.sig === sig;
+  U.sig = sig;
   const dens = U.dens ?? 1, mul = 1 + 1.5 * dark * dens, nc = U.cols.length, capK = 0.45 + 0.55 * dens;
-  if (U.rope) {
+  if (U.rope && !still) {
     const a = U.rope.array, ring = U.ring, segs = U.n - 1, ha = U.halo.array;
     for (let i = 0; i < U.n; i++) {
       const s = (i / segs) * U.total / M_PER_U;
@@ -933,8 +933,9 @@ function update3d(obj, item, env) {
     U.haloObj.visible = dark > 0.03;
     return;
   }
+  if (U.rope) return;
   const parts = U.parts, np = parts.length, hk = 0.8 * dark * U.hstr, hw = U.hw;
-  for (let b = 0; b < U.count; b++) {
+  for (let b = 0; b < (still ? 0 : U.count); b++) {
     const k = Math.max(0.03, bulbColor(U, pattern, f, U.bi[b], U.n, U.bs[b], U.bh[b], U.bc[b] % nc, T, seed, bright));
     const j3 = b * 3, km = k * mul, cmax = capK * Math.min(CAP / Math.max(C[0], C[1], C[2], 1e-3), LCAP / Math.max(0.2126 * C[0] + 0.7152 * C[1] + 0.0722 * C[2], 0.02));
     for (let p = 0; p < np; p++) {
@@ -944,8 +945,10 @@ function update3d(obj, item, env) {
     const hb = Math.min(k, 1.6) * hk * hw[b];
     ha[j3] = C[0] * hb; ha[j3 + 1] = C[1] * hb; ha[j3 + 2] = C[2] * hb;
   }
-  for (let p = 0; p < np; p++) parts[p].a.needsUpdate = true;
-  U.halo.needsUpdate = true;
+  if (!still) {
+    for (let p = 0; p < np; p++) parts[p].a.needsUpdate = true;
+    U.halo.needsUpdate = true;
+  }
   U.haloObj.visible = dark > 0.03;
   if (U.flame) { // flicker: stretch/sway each flame a little
     for (let b = 0; b < U.count; b++) {
@@ -959,7 +962,7 @@ function update3d(obj, item, env) {
     for (let b = 0; b < U.count; b++) {
       _m.fromArray(U.frames, b * 16);
       for (let j = 0; j < 4; j++) {
-        const p = frac(env.t * 0.9 * (o.speed ?? 1) + U.bh[b] + j / 4), s = 0.08 + 0.07 * p;
+        const p = frac(T * 0.9 + U.bh[b] + j / 4), s = 0.08 + 0.07 * p;
         _m2.makeScale(s, s, s).setPosition(Math.sin(p * 20 + j) * 0.08, 0.7 + p * 3.3, 0);
         U.bubbles.setMatrixAt(b * 4 + j, _m2.premultiply(_m));
       }
@@ -989,7 +992,7 @@ function light(d) {
   for (let k = 0; k < pick; k++) options.push({ key: k ? 'color' + (k + 1) : 'color', label: pick > 1 ? `Colour ${k + 1}` : 'Colour', type: 'color' });
   return {
     category: 'lights', kind: 'strand', anchor: 'tree', snap: null, unique: false, layer: 'normal', glow: true, size: d.r * M_PER_U,
-    wire: '#1f3a22', ...d, pick, opts, options, icon, build3d, update3d,
+    wire: '#1f3a22', ...d, pick, opts, options, icon, build3d, update3d, liveOpts: ['pattern', 'speed', 'brightness'],
   };
 }
 const GREEN = '#1f3a22', COPPER = '#b8733a', WHITEW = '#dfe6ea', BLACK = '#1a1a1a', GOLD = '#b8963e';

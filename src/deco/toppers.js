@@ -1,8 +1,7 @@
-import { TAU, shade, rgba, mix, circle, ellipse, starPath, facetStar, softShadow, pointIcon } from './draw-utils.js';
+import { TAU, col, shade, rgba, mix, circle, ellipse, starPath, facetStar, softShadow, pointIcon } from './draw-utils.js';
 import { glint } from './baubles.js';
-import { THREE, geo, mat, tick, glowSprite, raysTexture, facetStarGeo, makeBow, snowflakeGeo, glitterNormal } from './three-utils.js';
+import { THREE, whiten, geo, mat, tick, glowSprite, raysTexture, facetStarGeo, makeBow, snowflakeGeo, glitterNormal } from './three-utils.js';
 
-const col = (key = 'color', label = 'Colour') => ({ key, label, type: 'color' });
 const glowOpt = { key: 'glowAmt', label: 'Glow', type: 'range', min: 0, max: 2, step: 0.05 };
 
 /** Additive halo for the glow pass. */
@@ -348,7 +347,6 @@ export const TOPPERS = [
 const socketGeo = () => geo('t-socket', () => new THREE.CylinderGeometry(0.075, 0.05, 0.44, 16, 1, true).translate(0, -0.1, 0));
 const socket3 = (root, env, metal = '#c9a24e') => new THREE.Mesh(socketGeo(), mat(root, env, { color: metal, metalness: 1, roughness: 0.3, side: THREE.DoubleSide }, THREE.MeshStandardMaterial));
 const g1 = (o) => o.glowAmt ?? 1;
-const whiten = (c, k) => new THREE.Color(c).lerp(new THREE.Color('#ffffff'), k);
 /** Polished metal that also glows (bloom) at night. */
 const glowMetal = (root, env, o, glow, extra = {}) => mat(root, env, { color: o.color, metalness: 1, roughness: 0.2, emissive: o.color, glow, flatShading: true, ...extra });
 

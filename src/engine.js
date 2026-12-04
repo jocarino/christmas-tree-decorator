@@ -35,18 +35,26 @@ let shadowDirty = true, frameNo = 0;
 let env = null;
 
 // ---------- tree geometry ----------
+let treeColorKey = '';
 export const getGeom = () => {
-  const key = JSON.stringify(state.tree);
+  const t = state.tree, key = JSON.stringify({ ...t, color: 0, potColor: 0 }), colorKey = t.color + '|' + t.potColor;
   if (key !== treeKey) {
     treeObj?.dispose?.();
     if (treeObj) scene.remove(treeObj.group);
-    treeObj = buildTree(state.tree, env);
+    treeObj = buildTree(t, env);
     scene.add(treeObj.group);
     treeKey = key;
+    treeColorKey = colorKey;
     shadowDirty = true;
+  } else if (colorKey !== treeColorKey) { // colour only: repaint in place instead of rebuilding thousands of sprigs
+    treeObj.recolor(t);
+    treeColorKey = colorKey;
   }
   return treeObj.geom;
 };
+
+// Strands follow the tree's shape only: recolouring the tree mustn't rebuild every strand.
+const shapeKey = () => { const t = state.tree; return t.type + '|' + t.height + '|' + t.width + '|' + t.density + '|' + t.pot; };
 
 const vOfY = (g, y) => (g.topY - y) / (g.topY - g.baseY);
 const yOfV = (g, v) => g.topY - v * (g.topY - g.baseY);
@@ -101,7 +109,7 @@ function setFromWorld(item, p) {
 const pathCache = new WeakMap();
 export function strandPath(item) {
   const g = getGeom();
-  const key = treeKey + '|' + item.mode + '|' + item.opts.turns + '|' + item.opts.from + '|' + item.opts.to + '|' + (item.points?.length ?? 0) + '|' + (item.points?.[0]?.v ?? '');
+  const key = shapeKey() + '|' + item.mode + '|' + item.opts.turns + '|' + item.opts.from + '|' + item.opts.to + '|' + (item.points?.length ?? 0) + '|' + (item.pathRev ?? 0);
   const hit = pathCache.get(item);
   if (hit && hit.key === key) return hit.path;
   const pts = [];
@@ -150,7 +158,11 @@ const imgCache = new Map();
 export function getImage(url) {
   if (!url) return null;
   let img = imgCache.get(url);
-  if (!img) { img = new Image(); img.src = url; imgCache.set(url, img); }
+  if (img) imgCache.delete(url); // re-insert below: Map order = least recently used first
+  else { img = new Image(); img.src = url; }
+  imgCache.set(url, img);
+  // shortcut: plain LRU by count; only build3d reads images, so evicting one only costs a re-decode on a later rebuild
+  if (imgCache.size > 24) imgCache.delete(imgCache.keys().next().value);
   return img.complete && img.naturalWidth ? img : null;
 }
 
@@ -212,9 +224,13 @@ function disposeTree(obj) {
   });
 }
 
-const optsKey = (item) => {
+// type.liveOpts are read every frame by update3d, so changing them needs no rebuild.
+const optsKey = (item, type) => {
   let k = item.size + '|' + item.mode + '|';
-  for (const [key, v] of Object.entries(item.opts)) k += key + '=' + (typeof v === 'string' && v.length > 80 ? v.length + v.slice(-40) : v) + ';';
+  for (const [key, v] of Object.entries(item.opts)) {
+    if (type.liveOpts?.includes(key)) continue;
+    k += key + '=' + (typeof v === 'string' && v.length > 80 ? v.length + v.slice(-40) : v) + ';';
+  }
   return k;
 };
 
@@ -260,7 +276,7 @@ function syncItems() {
     const type = typeOf(item);
     if (!type) continue;
     seen.add(item.id);
-    const key = optsKey(item) + (item.kind === 'strand' ? '|' + treeKey + '|' + JSON.stringify(item.points ?? []).length : '');
+    const key = optsKey(item, type) + (item.kind === 'strand' ? '|' + shapeKey() + '|' + item.mode + '|' + (item.points?.length ?? 0) + '|' + (item.pathRev ?? 0) : '');
     let c = cache.get(item.id);
     if (!c || c.key !== key || c.type !== type) {
       if (c) { itemRoot.remove(c.wrapper); disposeTree(c.wrapper); }
@@ -398,7 +414,7 @@ let camGoal = null;
 function phaseCamera() {
   const g = getGeom(), mid = (g.topY - 0.1) / 2, h = g.topY + 0.9; // topper above the tip + floor round the pot (presents)
   if (ui.phase === 'find') return { pos: new THREE.Vector3(0.4, 2.2, 6.2), target: new THREE.Vector3(0, 1.25, -0.6) };
-  const fullH = canvas.clientHeight, freeH = fullH - 64 - viewBottom();
+  const fullH = canvas.clientHeight, freeH = Math.max(fullH - 64 - viewBottom(), fullH * 0.3); // very short windows: never flip behind the tree
   const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   let d = Math.max(h, g.maxRadius * 2.2) / (2 * tanV) * 1.08 * (fullH / freeH);
   const n = people.count;
@@ -470,15 +486,17 @@ export function render() {
   // shadows only re-render when something moved (or now and then for animated bits) — they're a big chunk of the frame
   renderer.shadowMap.needsUpdate = shadowDirty || (++frameNo % 20 === 0);
   shadowDirty = false;
-  try { room?.update(env); } catch (e) { console.error(e); }
+  try { if (room?.update(env)) shadowDirty = true; } catch (e) { console.error(e); } // true while its lights/doors move
   try { treeObj?.update?.(env); } catch (e) { console.error(e); }
   if (people.update(camera, env.geom)) shadowDirty = true;
   syncItems();
+  if (hoverAt) { canvas.style.cursor = ui.drawPathFor ? 'crosshair' : hitItem(hoverAt.x, hoverAt.y) ? 'pointer' : 'grab'; hoverAt = null; }
   updateSelection();
   bloom.strength = 0.25 + 0.85 * ui.darkAmt;
   composer.render(dt);
 }
 
+const selBounds = new THREE.Box3(), selSphere = new THREE.Sphere();
 function updateSelection() {
   for (const c of cache.values()) if (c.mark) {
     c.mark.visible = !ui.hideUI && c.item?.id === ui.selectedId;
@@ -489,10 +507,10 @@ function updateSelection() {
   if (!c || it.kind === 'strand' || ui.hideUI) { if (selBox) selBox.visible = false; return; }
   if (!selBox) { selBox = selRing(); scene.add(selBox); }
   selBox.visible = true;
-  const box = new THREE.Box3(); // meshes only: glow sprites would make the ring far too big
+  const box = selBounds.makeEmpty(); // meshes only: glow sprites would make the ring far too big
   c.wrapper.traverse((o) => { if (o.isMesh && !o.isSprite) box.expandByObject(o, false); });
   if (box.isEmpty()) box.setFromObject(c.wrapper);
-  const s = box.getBoundingSphere(new THREE.Sphere());
+  const s = box.getBoundingSphere(selSphere);
   selBox.position.copy(s.center);
   selBox.material.rotation = clock.elapsedTime * 0.4;
   selBox.scale.setScalar(s.radius * 2.6 * (1 + 0.04 * Math.sin(clock.elapsedTime * 4)));
@@ -527,23 +545,23 @@ function selRing() {
 }
 
 // ---------- canvas input ----------
-let drag = null;
+let drag = null, hoverAt = null;
 let onSpotClick = () => {};
 let onMiss = () => {};
 let toast = () => {};
 let wheelBurst = 0;
 
 function pointerDown(e) {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || drag) return; // a second finger belongs to OrbitControls (pinch), not to our drag
   if (ui.drawPathFor) {
     const h = hitTree(e.clientX, e.clientY);
-    drag = { mode: 'path', points: h ? [h.point] : [] };
+    drag = { id: e.pointerId, mode: 'path', points: h ? [h.point] : [] };
     controls.enabled = false;
     canvas.setPointerCapture(e.pointerId);
     return;
   }
   if (ui.phase === 'find') { // a spot is "clicked" on release without movement, so drags still orbit
-    drag = { mode: 'orbit', x: e.clientX, y: e.clientY, spot: hitSpot(e.clientX, e.clientY) };
+    drag = { id: e.pointerId, mode: 'orbit', x: e.clientX, y: e.clientY, spot: hitSpot(e.clientX, e.clientY) };
     return;
   }
   const hit = hitItem(e.clientX, e.clientY);
@@ -551,20 +569,21 @@ function pointerDown(e) {
     select(hit.id);
     controls.enabled = false; // the press belongs to the item, not to orbiting
     canvas.setPointerCapture(e.pointerId);
-    drag = hit.kind !== 'strand' && !typeOf(hit)?.snap ? { mode: 'move', item: hit, start: structuredClone(hit), moved: false } : { mode: 'none' };
+    drag = hit.kind !== 'strand' && !typeOf(hit)?.snap ? { id: e.pointerId, mode: 'move', item: hit, moved: false } : { id: e.pointerId, mode: 'none' };
     return;
   }
-  drag = { mode: 'orbit', x: e.clientX, y: e.clientY };
+  drag = { id: e.pointerId, mode: 'orbit', x: e.clientX, y: e.clientY };
 }
 
 function pointerMove(e) {
+  if (drag && e.pointerId !== drag.id) return;
   if (!drag || drag.mode === 'orbit') {
     if (ui.phase === 'find') {
       const spot = hitSpot(e.clientX, e.clientY);
       ui.hoverSpot = spot?.id ?? null;
       canvas.style.cursor = spot ? 'pointer' : 'grab';
     } else if (!drag) {
-      canvas.style.cursor = ui.drawPathFor ? 'crosshair' : hitItem(e.clientX, e.clientY) ? 'pointer' : 'grab';
+      hoverAt = { x: e.clientX, y: e.clientY }; // raycast once per frame in render(), not per pointer event
     }
     return;
   }
@@ -584,6 +603,7 @@ function pointerMove(e) {
 }
 
 function pointerUp(e) {
+  if (drag && e.pointerId !== drag.id) return;
   controls.enabled = true;
   const d = drag;
   drag = null;
@@ -595,6 +615,7 @@ function pointerUp(e) {
     else if (click && ui.phase !== 'find') select(null); // plain click on empty space
     return;
   }
+  let changed = false;
   if (d.mode === 'path') {
     const it = selected();
     if (it && d.points.length > 2) {
@@ -602,11 +623,13 @@ function pointerUp(e) {
       const g = getGeom();
       it.mode = 'path';
       it.points = d.points.map((p) => ({ v: vOfY(g, p.y), a: Math.atan2(p.x, p.z) }));
+      it.pathRev = (it.pathRev ?? 0) + 1; // rebuild key: same point count can't be told apart otherwise
       toast('Strand redrawn along your path ✨');
+      changed = true;
     }
     ui.drawPathFor = null;
   }
-  emit('items');
+  if (changed || d.moved) emit('items'); // a plain click already emitted 'select'
 }
 
 function wheel(e) {
@@ -614,19 +637,23 @@ function wheel(e) {
   if (!it || it.kind === 'strand' || hitItem(e.clientX, e.clientY) !== it) return; // otherwise orbit-zoom
   e.preventDefault();
   e.stopImmediatePropagation();
+  const scale = Math.max(0.3, Math.min(4, it.scale * (e.deltaY < 0 ? 1.08 : 1 / 1.08)));
+  if (scale === it.scale) return; // already at the limit: no empty undo step
   if (!wheelBurst) checkpoint(); // one undo step per burst of wheel ticks
   clearTimeout(wheelBurst);
   wheelBurst = setTimeout(() => (wheelBurst = 0), 400);
-  it.scale = Math.max(0.3, Math.min(4, it.scale * (e.deltaY < 0 ? 1.08 : 1 / 1.08)));
+  it.scale = scale;
   emit('transform');
 }
 
 /** (Re)build the location the tree stands in. */
 function setRoom() {
-  if (room) { scene.remove(room.group); room.dispose(); }
+  const old = room;
   roomLoc = state.location;
   room = buildRoom(env, roomLoc);
   scene.add(room.group);
+  // compile the new room while the old one still holds the shared shader programs, so they aren't deleted and rebuilt
+  if (old) { renderer.compile(scene, camera); scene.remove(old.group); old.dispose(); }
   ui.hoverSpot = null;
   shadowDirty = true;
 }
@@ -667,6 +694,7 @@ export function initEngine(el, hooks) {
   bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.38, 0.86);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
+  ui.listeners.add(() => { shadowDirty = true; }); // inspector transforms, undo and loads move items without a rebuild
   env = { three: THREE, camera, scene, renderer, getImage, strandPath, resample, t: 0, dt: 0, dark: 0 };
   setRoom();
   scene.add(itemRoot);

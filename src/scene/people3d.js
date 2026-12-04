@@ -101,7 +101,7 @@ export function buildPeople() {
   const baseMat = new THREE.MeshStandardMaterial({ color: KRAFT, roughness: 0.9 });
   const planeGeo = new THREE.PlaneGeometry(BOX[2] * U, BOX[3] * U).translate((BOX[0] + BOX[2] / 2 - 50) * U, (172 - BOX[1] - BOX[3] / 2) * U, 0);
   const people = [];
-  let faces = [], poseIdx = 0, lastA = null, lastCompact = null;
+  let faces = [], poseIdx = 0, lastA = null, lastCompact = null, lastR = null;
 
   function rebuild() {
     for (const m of people) { group.remove(m.root); for (const x of m.disposables) x.dispose(); }
@@ -121,7 +121,7 @@ export function buildPeople() {
       const root = new THREE.Group();
       root.add(card, back, base);
       group.add(root);
-      people.push({ root, disposables: [tex, mat, backTex, backMat] });
+      people.push({ root, tex, backTex, disposables: [tex, mat, backTex, backMat] });
     });
     lastA = null;
   }
@@ -129,7 +129,17 @@ export function buildPeople() {
   return {
     group,
     /** faces: up to 4 loaded images (HTMLImageElement / canvas); poseIdx into GROUP_POSES. */
-    set(newFaces, newPose) { faces = newFaces.slice(0, 4); poseIdx = newPose; rebuild(); },
+    set(newFaces, newPose) {
+      const next = newFaces.slice(0, 4);
+      const same = next.length === faces.length && next.every((f, i) => f === faces[i]);
+      faces = next; poseIdx = newPose;
+      if (!same) { rebuild(); return; }
+      people.forEach((m, i) => { // same faces, new pose: just repaint the cards
+        const p = poseFor(poseIdx, i, faces.length);
+        paint(m.tex.image, p, i, faces[i], false); m.tex.needsUpdate = true;
+        paint(m.backTex.image, p, i, faces[i], true); m.backTex.needsUpdate = true;
+      });
+    },
     get count() { return people.length; },
     /** True on portrait screens: one row in front of the tree, since a side-by-side line won't fit in the room. */
     compact: (camera) => camera.aspect < 0.9,
@@ -137,8 +147,8 @@ export function buildPeople() {
     update(camera, geom) {
       if (!people.length) return false;
       const a = Math.atan2(camera.position.x, camera.position.z), compact = this.compact(camera);
-      if (lastA !== null && Math.abs(a - lastA) < 1e-4 && compact === lastCompact) return false;
-      lastA = a; lastCompact = compact;
+      if (lastA !== null && Math.abs(a - lastA) < 1e-4 && compact === lastCompact && geom.maxRadius === lastR) return false;
+      lastA = a; lastCompact = compact; lastR = geom.maxRadius; // tree width sets the spacing
       const rx = Math.cos(a), rz = -Math.sin(a), fx = Math.sin(a), fz = Math.cos(a);
       // shortcut: fixed spacing, can clip into furniture on very wide trees; clamp to the room if that shows up
       const inner = geom.maxRadius + 0.36, gap = 0.62; // gap = linked-arms reach at this scale

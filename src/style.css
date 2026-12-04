@@ -113,8 +113,8 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
 #actions .sep { width: 10px; }
 
 /* side panel */
-#side { top: 84px; left: 16px; width: 300px; max-height: calc(100vh - 100px); overflow: auto; padding: 20px 22px 22px; z-index: 4; }
-body[data-phase=decorate] #side { width: 272px; max-height: calc(100vh - 270px); }
+#side { top: 84px; left: 16px; width: 300px; max-height: calc(100dvh - 100px); overflow: auto; padding: 20px 22px 22px; z-index: 4; }
+body[data-phase=decorate] #side { width: 272px; max-height: calc(100dvh - 270px); }
 .eyebrow { display: block; margin: 0 0 4px; font-size: 12px; font-weight: 500; letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }
 #side h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
 .muted { color: var(--ink-2); font-size: 14px; line-height: 1.45; margin: 6px 0 14px; }
@@ -141,7 +141,7 @@ kbd { font: 500 12px Fredoka, sans-serif; background: var(--paper-2); color: var
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
 
 /* Find: Jingles' notes are the side panel itself (a tilted paper note with holly) */
-body[data-phase=find] #side { background: none; box-shadow: none; padding: 18px 10px 10px; width: 330px; overflow: visible; }
+body[data-phase=find] #side { background: none; box-shadow: none; padding: 18px 16px 10px; width: min(330px, calc(100vw - 16px)); overflow: auto; } /* scrolls on short screens */
 body[data-phase=find] #side > button { margin-top: 18px; }
 .elf-note {
   position: relative; padding: 22px 24px 0; color: var(--ink); background: var(--paper); border-radius: 4px;
@@ -219,7 +219,7 @@ body[data-phase=find] #side > button { margin-top: 18px; }
 }
 
 /* inspector */
-#inspector { top: 84px; right: 16px; width: 268px; max-height: calc(100vh - 270px); overflow: auto; padding: 18px 20px 20px; z-index: 4; }
+#inspector { top: 84px; right: 16px; width: 268px; max-height: calc(100dvh - 270px); overflow: auto; padding: 18px 20px 20px; z-index: 4; }
 .insp-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .insp-head .cup { width: 46px; height: 46px; flex: none; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle at 50% 38%, #3d0b0f, #5a1318 60%, #6e1a20); box-shadow: inset 0 5px 10px rgba(0,0,0,.6); }
 .insp-head canvas { width: 38px; height: 38px; }
@@ -232,7 +232,8 @@ body[data-phase=find] #side > button { margin-top: 18px; }
 /* tray: the ornament box. Kraft divider tabs, velvet lining with round cups, names on hover */
 #tray { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); width: min(980px, calc(100vw - 32px)); display: none; flex-direction: column; z-index: 4; }
 body[data-phase=decorate] #tray { display: flex; }
-#tray-tabs { display: flex; gap: 4px; padding-left: 26px; }
+#tray-tabs { display: flex; gap: 4px; padding-left: 26px; overflow-x: auto; scrollbar-width: none; }
+.tray-tab { flex: none; }
 .tray-tab {
   padding: 6px 15px 8px 13px; border-radius: 10px 10px 0 0; font-size: 15px; color: var(--kraft-ink);
   background: linear-gradient(#cfa877, #b48a59); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 -2px 8px rgba(0,0,0,.25);
@@ -252,7 +253,7 @@ body[data-phase=decorate] #tray { display: flex; }
 .thumb {
   position: relative; flex: 0 0 82px; height: 82px; border-radius: 50%; display: grid; place-items: center; cursor: grab;
   background: radial-gradient(circle at 50% 38%, #3d0b0f, #5a1318 60%, #6e1a20);
-  box-shadow: inset 0 7px 14px rgba(0,0,0,.65), 0 1px 0 rgba(255,255,255,.12); user-select: none; touch-action: none;
+  box-shadow: inset 0 7px 14px rgba(0,0,0,.65), 0 1px 0 rgba(255,255,255,.12); user-select: none; touch-action: pan-x; /* sideways swipes scroll the tray; ui.js drags on other moves */
 }
 .thumb canvas { width: 70px; height: 70px; pointer-events: none; filter: drop-shadow(0 4px 4px rgba(0,0,0,.45)); transition: transform .15s; }
 .thumb:hover canvas, .thumb:focus-visible canvas { transform: translateY(-6px) scale(1.08); }
@@ -303,6 +304,25 @@ body[data-phase=decorate] #tray { display: flex; }
 @media (max-width: 900px) {
   #side { width: 240px; }
   body[data-phase=decorate] #side { width: 240px; }
+}
+/* phones: tabs show numbers only, actions drop to a second row, panels never sit side by side */
+@media (max-width: 640px) {
+  #phases { left: 8px; padding: 0 8px; gap: 6px; }
+  .phase-tab .pl { display: none; }
+  .phase-tab .face { padding: 14px 12px 8px; }
+  #actions { top: 70px; right: 8px; }
+  #actions .sep { display: none; }
+  #actions button { min-width: 34px; padding: 0 6px; }
+  #side, #inspector { top: 124px; }
+  #side { left: 8px; max-height: calc(100dvh - 140px); }
+  body[data-phase=decorate] #side { max-height: calc(100dvh - 330px); }
+  body[data-phase=decorate] #side .tips { display: none; }
+  #inspector { right: 8px; width: min(268px, calc(100vw - 16px)); max-height: calc(100dvh - 330px); }
+  body:has(#inspector:not([hidden])) #side { display: none; }
+  #toasts { top: 130px; }
+  #tray { width: calc(100vw - 16px); bottom: 8px; }
+  #tray-tabs { padding-left: 8px; }
+  .tray-tab { padding: 6px 10px 8px; font-size: 14px; }
 }
 @media (max-height: 780px) {
   #side { padding: 14px 18px 16px; }

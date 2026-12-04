@@ -4,7 +4,7 @@
 // Everything is built in "unit" space (1 unit = 50 SVG units = item.size) and the root is scaled by item.size.
 import * as THREE from 'three';
 import { SVGLoader } from 'three/examples/jsm/loaders/SVGLoader.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { envMap as getEnvMap, tex as cachedTex } from './three-utils.js';
 
 const DEPTH = 0.13, BEVEL = 0.025;  // ~9 mm slab + bevel at size 0.07 m
 const HANG = 0.42, OUT = 0.45;      // ornament top sits this far below / in front of the hook
@@ -82,16 +82,6 @@ const sparkleTex = (k) => (tex['sp' + k] ||= canvasTex(256, (ctx, n) => {
   }
 }, k ? 3 : 1));
 
-let envMap = null;
-function getEnvMap(env) {
-  if (!envMap && env?.renderer) {
-    const pm = new THREE.PMREMGenerator(env.renderer);
-    envMap = shared(pm.fromScene(new RoomEnvironment(), 0.04).texture);
-    pm.dispose();
-  }
-  return envMap;
-}
-
 // ---------- materials ----------
 function faceMaterial(finish, map, env) {
   const e = getEnvMap(env);
@@ -125,14 +115,21 @@ export function buildOrnament3d(shape, item, env, paint) {
   const o = item.opts, finish = o.finish || shape.finish;
   const url = o.image || null, img = url ? env?.getImage?.(url) : null;
   const n = url || o.text ? 512 : 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = n;
-  const ctx = canvas.getContext('2d');
-  const repaint = (im) => { ctx.setTransform(n / 100, 0, 0, n / 100, n / 2, n / 2); ctx.clearRect(-50, -50, 100, 100); paint(ctx, im); };
-  repaint(img);
-  const map = new THREE.CanvasTexture(canvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
+  // the face depends only on shape + options + image, so identical ornaments share one texture (cached, shared)
+  const key = `orn|${shape.id}|${n}|` + JSON.stringify(o, (k, v) => (k === 'image' && v ? v.length + v.slice(-40) : v));
+  const map = cachedTex(key, () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = n;
+    const ctx = canvas.getContext('2d');
+    const repaint = (im) => { ctx.setTransform(n / 100, 0, 0, n / 100, n / 2, n / 2); ctx.clearRect(-50, -50, 100, 100); paint(ctx, im); };
+    repaint(img);
+    const t = new THREE.CanvasTexture(canvas);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    t.userData.repaint = repaint;
+    t.userData.pending = url && !img ? url : null;
+    return t;
+  });
 
   const face = faceMaterial(finish, map, env), side = sideMaterial(finish, new THREE.Color(o.frame || shape.frame), env);
   const slab = new THREE.Mesh(slabGeometry(shape.id, shape.d), [face, side]);
@@ -144,7 +141,7 @@ export function buildOrnament3d(shape, item, env, paint) {
   const root = new THREE.Group();
   root.add(slab, new THREE.Mesh(h.ribbon, ribbonMat), new THREE.Mesh(h.ring, metalMat), new THREE.Mesh(h.stem, metalMat));
   root.scale.setScalar(item.size || 0.07);
-  root.userData.orn = { face, side, map, repaint, pending: url && !img ? url : null, finish, phase: rnd(item.id || 1) * 10 };
+  root.userData.orn = { face, side, map, finish, phase: rnd(item.id || 1) * 10 };
   return root;
 }
 
@@ -153,9 +150,10 @@ const ENV_SIDE = { wood: 0, painted: 0.25, glitter: 0.6, gold: 0.7, acrylic: 0.5
 export function updateOrnament3d(obj, item, env) {
   const u = obj.userData.orn;
   if (!u) return;
-  if (u.pending) {
-    const img = env.getImage?.(u.pending);
-    if (img) { u.repaint(img); u.map.needsUpdate = true; u.pending = null; }
+  const m = u.map.userData;
+  if (m.pending) {
+    const img = env.getImage?.(m.pending);
+    if (img) { m.repaint(img); u.map.needsUpdate = true; m.pending = null; }
   }
   // lean out along the foliage slope (like a real ornament resting on the branches) so the bottom doesn't sink in
   const G = env.geom;
